@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { coreEmotions } from '../src/lib/emotions.ts'
-import { constellationGrades, dateKey, grade, groupEntries, localTime, parseDay, trend, validGrades, wheelGrades, yearDays } from '../src/lib/journal.ts'
+import { constellationGrades, dateKey, grade, groupEntries, localTime, monthGridWeeks, parseDay, pickerYears, shiftMonths, swipeMonthDirection, trend, validGrades, wheelGrades, yearDays } from '../src/lib/journal.ts'
 
 test('the wheel grades Neutral at center, pure emotions on spokes, and 2-way blends at boundaries', () => {
   assert.deepEqual(wheelGrades({ x: 0, y: 0 }).map(({ id, value }) => [id, value]), [['neutral', 0]])
@@ -54,4 +54,26 @@ test('trends include all check-ins per date and leave ungraded buckets empty', (
   assert.equal(trend(entries, 'week', '', now, 0)[0].value, 6)
   assert.deepEqual(trend(entries, 'quarter', 'joy', now, 1).map(({ value }) => value), [null, 4, 8])
   assert.equal(groupEntries(entries).get('2026-01-04').length, 2)
+})
+
+test('calendar month shifting and swipe thresholds avoid month overflow and short drags', () => {
+  assert.equal(dateKey(shiftMonths(parseDay('2026-01-31'), 1)), '2026-02-01')
+  assert.equal(dateKey(shiftMonths(parseDay('2026-01-31'), -1)), '2025-12-01')
+  assert.equal(dateKey(shiftMonths(parseDay('2026-12-15'), 1)), '2027-01-01')
+
+  assert.equal(swipeMonthDirection(-60, 250), 1)
+  assert.equal(swipeMonthDirection(60, 250), -1)
+  assert.equal(swipeMonthDirection(-30, 60), 1)
+  assert.equal(swipeMonthDirection(30, 60), -1)
+  assert.equal(swipeMonthDirection(-20, 40), 0)
+  assert.equal(swipeMonthDirection(-40, 300), 0)
+
+  const years = pickerYears(2026, 2026, ['1970-05-01', '2026-11-30'])
+  assert.equal(years[0], 2036)
+  assert.equal(years.at(-1), 1970)
+
+  const novWeeks = monthGridWeeks(parseDay('2026-11-01'), 1)
+  assert.equal(novWeeks.length, 6)
+  assert.equal(dateKey(novWeeks[0][0]), '2026-10-26')
+  assert.equal(dateKey(novWeeks[5][6]), '2026-12-06')
 })

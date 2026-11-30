@@ -1,8 +1,34 @@
 import { argbFromHex, Hct, hexFromArgb, SchemeTonalSpot } from '@material/material-color-utilities'
 
+export const themeRoles = [
+  'background',
+  'foreground',
+  'card',
+  'primary',
+  'primary-foreground',
+  'muted',
+  'muted-foreground',
+  'accent',
+  'accent-foreground',
+  'border',
+  'input',
+  'ring',
+  'destructive',
+  'hero-start',
+  'hero-end',
+] as const
+
+export function clearTheme() {
+  const root = document.documentElement
+  document.getElementById('feel-theme')?.remove()
+  for (const role of themeRoles) root.style.removeProperty(`--${role}`)
+  const background = getComputedStyle(root).getPropertyValue('--background').trim()
+  if (background) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background)
+}
+
 export function applyTheme(seed: string, dark: boolean) {
   const scheme = new SchemeTonalSpot(Hct.fromInt(argbFromHex(seed)), dark, 0)
-  const roles = {
+  const roles: Record<typeof themeRoles[number], number> = {
     background: scheme.neutralPalette.tone(dark ? 6 : 98),
     foreground: scheme.onSurface,
     card: dark ? scheme.surfaceContainerLow : scheme.surfaceContainerLowest,
@@ -19,10 +45,10 @@ export function applyTheme(seed: string, dark: boolean) {
     'hero-start': scheme.primaryPalette.tone(dark ? 19 : 94),
     'hero-end': scheme.tertiaryPalette.tone(dark ? 14 : 96),
   }
-  const style = document.getElementById('feel-theme') ?? document.createElement('style')
-  style.id = 'feel-theme'
-  const variables = Object.entries(roles).map(([key, role]) => `--${key}: ${hexFromArgb(role)}`).join(';')
-  style.textContent = `html:root${dark ? '.dark' : ':not(.dark)'} { ${variables} }`
-  if (!style.isConnected) document.head.append(style)
+  const root = document.documentElement
+  document.getElementById('feel-theme')?.remove()
+  for (const [key, role] of Object.entries(roles)) {
+    root.style.setProperty(`--${key}`, hexFromArgb(role))
+  }
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', hexFromArgb(roles.background))
 }

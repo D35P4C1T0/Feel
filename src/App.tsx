@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Activity, lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AudioLines, Bell, CalendarDays, ChartNoAxesCombined, Plus, Settings2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { InsightsSkeleton, JournalSkeleton, SettingsSkeleton } from '@/components/page-skeleton'
 import { JournalView } from '@/features/journal-view'
 import { dateKey, defaultJournal, groupEntries, localTime, parseDay } from '@/lib/journal'
 import type { Entry, Journal, Settings } from '@/lib/journal'
@@ -10,14 +11,25 @@ import type { Language } from '@/lib/i18n'
 import { boostScrollRefreshRate } from '@/lib/scroll-refresh'
 import { readJournal, writeJournal } from '@/lib/storage'
 
-const Composer = lazy(() => import('@/features/composer'))
-const Insights = lazy(() => import('@/features/insights'))
-const SettingsView = lazy(() => import('@/features/settings'))
+const loadComposer = () => import('@/features/composer')
+const loadInsights = () => import('@/features/insights')
+const loadSettings = () => import('@/features/settings')
+const loadTheme = () => import('@/lib/theme')
+
+const Composer = lazy(loadComposer)
+const Insights = lazy(loadInsights)
+const SettingsView = lazy(loadSettings)
 const navigation = [
   { page: 'journal', icon: CalendarDays },
   { page: 'insights', icon: ChartNoAxesCombined },
   { page: 'settings', icon: Settings2 },
 ] as const
+type Page = typeof navigation[number]['page']
+
+function prefetchPage(id: Page) {
+  if (id === 'insights') void loadInsights()
+  else if (id === 'settings') void loadSettings()
+}
 
 function subscribeRoute(listener: () => void) {
   window.addEventListener('hashchange', listener)
@@ -39,11 +51,16 @@ export default function App() {
   const [draft, setDraft] = useState<{ day: string; id: number; open: boolean } | null>(null)
   const [status, setStatus] = useState('')
   const [reminder, setReminder] = useState('')
+  const [warmPanels, setWarmPanels] = useState(false)
+  const [insightColor, setInsightColor] = useState<string | null>(null)
   const channel = useRef<BroadcastChannel | null>(null)
   const logButton = useRef<HTMLButtonElement>(null)
+  const mainRef = useRef<HTMLElement>(null)
+  const prevPageRef = useRef<Page>(page)
   const today = useMemo(() => parseDay(todayKey), [todayKey])
   const days = useMemo(() => groupEntries(journal?.entries ?? []), [journal?.entries])
   const color = journal?.settings.color ?? defaultJournal.settings.color
+  const activeColor = page === 'insights' && insightColor ? insightColor : color
   const darkMode = journal?.settings.darkMode ?? false
   const language: Language = journal?.settings.language ?? defaultJournal.settings.language ?? 'it'
   const t = getMessages(language)
@@ -69,25 +86,74 @@ export default function App() {
     return () => { active = false; channel.current?.close(); channel.current = null }
   }, [])
 
+  const ready = journal !== null
   useEffect(() => {
     let active = true
+    let frame = 0
     const root = document.documentElement
     root.classList.toggle('dark', darkMode)
-    if (color === defaultJournal.settings.color) {
-      document.getElementById('feel-theme')?.remove()
-      const background = getComputedStyle(root).getPropertyValue('--background').trim()
-      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background)
-      return
+    const enableSmooth = () => {
+      if (!ready) return
+      frame = window.requestAnimationFrame(() => {
+        if (active) root.classList.add('theme-smooth')
+      })
     }
-    void import('@/lib/theme').then(({ applyTheme }) => { if (active) applyTheme(color, darkMode) }).catch(() => {
+    if (activeColor === defaultJournal.settings.color) {
+      if (root.style.getPropertyValue('--background') || document.getElementById('feel-theme')) {
+        void loadTheme().then(({ clearTheme }) => {
+          if (!active) return
+          clearTheme()
+          enableSmooth()
+        })
+      } else {
+        const background = getComputedStyle(root).getPropertyValue('--background').trim()
+        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background)
+        enableSmooth()
+      }
+      return () => { active = false; window.cancelAnimationFrame(frame) }
+    }
+    void loadTheme().then(({ applyTheme }) => {
+      if (!active) return
+      applyTheme(activeColor, darkMode)
+      enableSmooth()
+    }).catch(() => {
       if (active) setStatus(getMessages(language).status.themeError)
     })
-    return () => { active = false }
-  }, [color, darkMode, language])
+    return () => { active = false; window.cancelAnimationFrame(frame) }
+  }, [activeColor, darkMode, language, ready])
+
+  useLayoutEffect(() => {
+    const previous = prevPageRef.current
+    prevPageRef.current = page
+    if (previous === page) return
+    if (window.scrollY > 0) window.scrollTo(0, 0)
+    const main = mainRef.current
+    if (!main || typeof main.animate !== 'function') return
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    main.animate(
+      [
+        { opacity: 0.72, transform: 'translate3d(0, 7px, 0)' },
+        { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+      ],
+      { duration: 190, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+    )
+  }, [page])
 
   useEffect(() => {
-    window.scrollTo(0, 0)
-  }, [page])
+    const warm = () => {
+      void loadInsights()
+      void loadSettings()
+      void loadComposer()
+      void loadTheme()
+      startTransition(() => setWarmPanels(true))
+    }
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(warm, { timeout: 600 })
+      return () => window.cancelIdleCallback(id)
+    }
+    const timer = globalThis.setTimeout(warm, 120)
+    return () => globalThis.clearTimeout(timer)
+  }, [])
 
   useEffect(boostScrollRefreshRate, [])
 
@@ -151,8 +217,7 @@ export default function App() {
   }
 
   function selectMonth(date: Date) {
-    const sameMonth = date.getMonth() === today.getMonth() && date.getFullYear() === today.getFullYear()
-    selectDate(sameMonth ? today : new Date(date.getFullYear(), date.getMonth(), 1))
+    setMonth(new Date(date.getFullYear(), date.getMonth(), 1))
   }
 
   function editSettings(change: (options: Settings) => Settings) {
@@ -193,7 +258,9 @@ export default function App() {
 
   const canSeeCalendar = journal?.settings.layout.some(({ id, visible }) => id === 'calendar' && visible)
   const visibleDay = canSeeCalendar ? day : todayKey
-  const journalDate = parseDay(visibleDay).toLocaleDateString(locale, { weekday: 'long', month: 'long', day: 'numeric' })
+  const visibleDate = parseDay(visibleDay)
+  const journalDate = visibleDate.toLocaleDateString(locale, { weekday: 'long', month: 'long', day: 'numeric' })
+  const journalDateShort = visibleDate.toLocaleDateString(locale, { weekday: 'short', month: 'short', day: 'numeric' })
 
   return (
     <div className="app-shell">
@@ -205,37 +272,71 @@ export default function App() {
           <nav className="main-nav" aria-label={t.nav.ariaLabel}>
             {navigation.map(({ page: id, icon: Icon }) => (
               <Button key={id} asChild variant="ghost" className="nav-link">
-                <a href={`#${id}`} aria-current={page === id ? 'page' : undefined}><Icon />{t.nav[id]}</a>
+                <a
+                  href={`#${id}`}
+                  aria-current={page === id ? 'page' : undefined}
+                  onPointerEnter={() => prefetchPage(id)}
+                  onPointerDown={() => prefetchPage(id)}
+                  onFocus={() => prefetchPage(id)}
+                >
+                  <Icon />{t.nav[id]}
+                </a>
               </Button>
             ))}
           </nav>
         </div>
       </header>
-      <main className="main-content" id="main">
-        {page === 'journal' && (
+      <main ref={mainRef} className="main-content" id="main" data-page={page}>
+        <Activity mode={page === 'journal' ? 'visible' : 'hidden'}>
           <section className="journal-hero">
             <div className="hero-rings" aria-hidden><i /><i /><i /><i /><i /><i /></div>
             <div className="hero-copy">
               <h1>{journal?.settings.name.trim() ? t.hero.greetingNamed(journal.settings.name.trim()) : t.hero.greeting}</h1>
-              <time className="hero-date" dateTime={visibleDay}><CalendarDays size={15} aria-hidden /> <span>{journalDate}</span></time>
+              <time className="hero-date" dateTime={visibleDay}>
+                <CalendarDays size={15} aria-hidden />
+                <span className="hero-date-full">{journalDate}</span>
+                <span className="hero-date-short">{journalDateShort}</span>
+              </time>
               <Button ref={logButton} className="log-button" disabled={!journal || readError}
+                onPointerEnter={() => void loadComposer()}
+                onPointerDown={() => void loadComposer()}
                 onClick={() => setDraft({ day: visibleDay, id: (draft?.id ?? 0) + 1, open: true })}>
                 <Plus /> {t.hero.logMood}
               </Button>
             </div>
           </section>
-        )}
+        </Activity>
         {readError ? (
           <p className="load-message" role="alert">{t.status.storageError} <Button variant="outline" onClick={() => location.reload()}>{t.status.tryAgain}</Button></p>
         ) : journal ? (
-          <Suspense fallback={<p className="load-message" role="status">{t.status.loading}</p>}>
-            {page === 'journal' && <JournalView day={visibleDay} month={month} onDay={selectDate} onMonth={selectMonth} onDelete={deleteEntry}
-              onLog={() => setDraft({ day: visibleDay, id: (draft?.id ?? 0) + 1, open: true })}
-              days={days} settings={journal.settings} today={today} language={language} />}
-            {page === 'insights' && <Insights journal={journal} today={today} language={language} />}
-            {page === 'settings' && <SettingsView settings={journal.settings} onChange={editSettings} onWipe={wipeJournal} language={language} />}
-          </Suspense>
-        ) : <p className="load-message" role="status">{t.status.opening}</p>}
+          <>
+            <Activity mode={page === 'journal' ? 'visible' : 'hidden'}>
+              <JournalView day={visibleDay} month={month} onDay={selectDate} onMonth={selectMonth} onDelete={deleteEntry}
+                onLog={() => setDraft({ day: visibleDay, id: (draft?.id ?? 0) + 1, open: true })}
+                days={days} settings={journal.settings} today={today} language={language} />
+            </Activity>
+            {(warmPanels || page === 'insights') && (
+              <Activity mode={page === 'insights' ? 'visible' : 'hidden'}>
+                <Suspense fallback={<InsightsSkeleton label={t.status.loading} />}>
+                  <Insights journal={journal} today={today} language={language} onEmotionColor={setInsightColor} />
+                </Suspense>
+              </Activity>
+            )}
+            {(warmPanels || page === 'settings') && (
+              <Activity mode={page === 'settings' ? 'visible' : 'hidden'}>
+                <Suspense fallback={<SettingsSkeleton label={t.status.loading} />}>
+                  <SettingsView settings={journal.settings} onChange={editSettings} onWipe={wipeJournal} language={language} />
+                </Suspense>
+              </Activity>
+            )}
+          </>
+        ) : page === 'insights' ? (
+          <InsightsSkeleton label={t.status.opening} />
+        ) : page === 'settings' ? (
+          <SettingsSkeleton label={t.status.opening} />
+        ) : (
+          <JournalSkeleton label={t.status.opening} />
+        )}
       </main>
       {draft && journal && (
         <Suspense fallback={null}>

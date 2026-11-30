@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
@@ -62,10 +62,10 @@ export default function Settings({ settings, onChange, onWipe, language }: {
   const t = getMessages(language).settings
   const defaultReminderMessage = getMessages(language).status.defaultReminder
   const locale = localeOf(language)
-  const weekdays = Array.from({ length: 7 }, (_, index) => {
+  const weekdays = useMemo(() => Array.from({ length: 7 }, (_, index) => {
     const label = new Date(2023, 0, index + 1).toLocaleDateString(locale, { weekday: 'long' })
     return label.charAt(0).toUpperCase() + label.slice(1)
-  })
+  }), [locale])
   const deletePhrase = t.deletePhrase
   const [wipeOpen, setWipeOpen] = useState(false)
   const [confirmation, setConfirmation] = useState('')

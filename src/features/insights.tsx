@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { BarChart3, Grid3X3 } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
@@ -14,7 +14,12 @@ import type { Language } from '@/lib/i18n'
 import { dateKey, groupEntries, parseDay, periods, trend, yearDays } from '@/lib/journal'
 import type { Grade, Journal, Period } from '@/lib/journal'
 
-export default function Insights({ journal, today, language }: { journal: Journal; today: Date; language: Language }) {
+export default function Insights({ journal, today, language, onEmotionColor }: {
+  journal: Journal
+  today: Date
+  language: Language
+  onEmotionColor?: (color: string | null) => void
+}) {
   const t = getMessages(language).insights
   const locale = localeOf(language)
   const dateLabel = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric' }), [locale])
@@ -32,13 +37,23 @@ export default function Insights({ journal, today, language }: { journal: Journa
     return byId
   }, [journal])
   const selected = catalog.get(emotionId)
-  const progression = trend(journal.entries, period, emotionId, today, journal.settings.weekStartsOn, locale)
+  const selectedColor = selected?.color ?? null
+  useEffect(() => {
+    onEmotionColor?.(selectedColor)
+  }, [onEmotionColor, selectedColor])
+  const progression = useMemo(
+    () => trend(journal.entries, period, emotionId, today, journal.settings.weekStartsOn, locale),
+    [journal.entries, period, emotionId, today, journal.settings.weekStartsOn, locale],
+  )
   const days = useMemo(() => groupEntries(journal.entries), [journal.entries])
   const dates = useMemo(() => yearDays(year), [year])
-  const years = [...new Set([today.getFullYear(), ...journal.entries.map((entry) => Number(entry.day.slice(0, 4)))])].sort((a, b) => b - a)
+  const years = useMemo(
+    () => [...new Set([today.getFullYear(), ...journal.entries.map((entry) => Number(entry.day.slice(0, 4)))])].sort((a, b) => b - a),
+    [journal.entries, today],
+  )
   const offset = (dates[0].getDay() - journal.settings.weekStartsOn + 7) % 7
   const chartColor = selected?.color ?? 'var(--primary)'
-  const cells = dates.map((date, index) => {
+  const cells = useMemo(() => dates.map((date, index) => {
     const key = dateKey(date)
     let strongest: Grade | undefined
     for (const entry of days.get(key) ?? []) {
@@ -47,18 +62,21 @@ export default function Insights({ journal, today, language }: { journal: Journa
       }
     }
     const dayIndex = index + offset
-    return { key, date, day: dayIndex % 7, week: Math.floor(dayIndex / 7), strongest }
-  })
+    return { key, date, formattedDate: dateLabel.format(date), day: dayIndex % 7, week: Math.floor(dayIndex / 7), strongest }
+  }), [dateLabel, dates, days, emotionId, offset])
   const checked = cells.find(({ key }) => key === inspected)
-  const checkLabel = checked?.strongest && `${dateLabel.format(checked.date)} · ${emotionLabel(checked.strongest, language)} ${checked.strongest.value}/10`
+  const checkLabel = checked?.strongest && `${checked.formattedDate} · ${emotionLabel(checked.strongest, language)} ${checked.strongest.value}/10`
 
   return (
     <>
-      <div className="page-heading">
+      <div className="page-heading insights-heading">
         <h1>{t.title}</h1>
-        <div className="inline-field">
-          <Label htmlFor="emotion-filter">{t.emotion}</Label>
-          <NativeSelect id="emotion-filter" value={emotionId} onChange={(event) => { setEmotionId(event.target.value); setInspected('') }}>
+        <div className="emotion-filter-bar" style={emotionStyle(chartColor)}>
+          <Label htmlFor="emotion-filter" className="emotion-filter-label">
+            <span className="emotion-filter-dot" aria-hidden />
+            {t.emotion}
+          </Label>
+          <NativeSelect id="emotion-filter" className="emotion-filter-select" value={emotionId} onChange={(event) => { setEmotionId(event.target.value); setInspected('') }}>
             <NativeSelectOption value="">{t.allEmotions}</NativeSelectOption>
             {[...catalog.values()].map((emotion) => (
               <NativeSelectOption key={emotion.id} value={emotion.id}>{emotionLabel(emotion, language)}</NativeSelectOption>
@@ -90,7 +108,7 @@ export default function Insights({ journal, today, language }: { journal: Journa
                   return day ? day.length === 7 ? parseDay(`${day}-01`).toLocaleDateString(locale, { month: 'long', year: 'numeric' }) : dateLabel.format(parseDay(day)) : ''
                 }} />
               } />
-              <Bar dataKey="value" fill="var(--color-value)" radius={[5, 5, 0, 0]} maxBarSize={44} minPointSize={2} />
+              <Bar dataKey="value" fill="var(--color-value)" radius={[5, 5, 0, 0]} maxBarSize={44} minPointSize={2} animationDuration={260} />
             </BarChart>
           </ChartContainer>
         ) : <p className="insight-empty">{t.noGrades}</p>}
@@ -110,10 +128,10 @@ export default function Insights({ journal, today, language }: { journal: Journa
             {cells.filter(({ date }) => date.getDate() === 1).map(({ key, week, date }) => (
               <span aria-hidden className="mosaic-month" key={key} style={{ '--week': week } as CSSProperties}>{monthLabel.format(date)}</span>
             ))}
-            {cells.map(({ key, date, day, week, strongest }) => {
+            {cells.map(({ key, formattedDate, day, week, strongest }) => {
               const slot = { '--day': day, '--week': week } as CSSProperties
-              if (!strongest) return <span aria-hidden className="mosaic-tile" key={key} style={slot} title={dateLabel.format(date)} />
-              const label = `${dateLabel.format(date)}: ${emotionLabel(strongest, language)} ${strongest.value}/10`
+              if (!strongest) return <span aria-hidden className="mosaic-tile" key={key} style={slot} title={formattedDate} />
+              const label = `${formattedDate}: ${emotionLabel(strongest, language)} ${strongest.value}/10`
               return <Button key={key} variant="ghost" className="mosaic-tile mosaic-filled"
                 aria-label={label} aria-pressed={inspected === key} title={label} onClick={() => setInspected(key)}
                 style={{ ...slot, backgroundColor: `color-mix(in srgb, ${strongest.color} ${20 + 8 * strongest.value}%, var(--muted))` }} />

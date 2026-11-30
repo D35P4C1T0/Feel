@@ -54,6 +54,47 @@ export function shiftDays(date: Date, offset: number) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset)
 }
 
+export function shiftMonths(date: Date, offset: number) {
+  return new Date(date.getFullYear(), date.getMonth() + offset, 1)
+}
+
+export function monthGridWeeks(month: Date, weekStartsOn: 0 | 1 | 2 | 3 | 4 | 5 | 6) {
+  const year = month.getFullYear()
+  const monthIndex = month.getMonth()
+  const first = new Date(year, monthIndex, 1)
+  const lead = (first.getDay() - weekStartsOn + 7) % 7
+  const weeks: Date[][] = []
+  for (let week = 0; week < 6; week += 1) {
+    const row: Date[] = []
+    for (let offset = 0; offset < 7; offset += 1) {
+      row.push(new Date(year, monthIndex, 1 - lead + week * 7 + offset))
+    }
+    weeks.push(row)
+  }
+  return weeks
+}
+
+export function swipeMonthDirection(dx: number, durationMs: number): -1 | 0 | 1 {
+  const distance = Math.abs(dx)
+  const velocity = distance / Math.max(1, durationMs)
+  if (distance < 48 && (distance < 26 || velocity < 0.35)) return 0
+  return dx < 0 ? 1 : -1
+}
+
+export function pickerYears(focusYear: number, todayYear: number, loggedDays: Iterable<string>) {
+  let min = Math.min(todayYear - 50, focusYear - 10)
+  let max = Math.max(todayYear + 10, focusYear + 10)
+  for (const key of loggedDays) {
+    const year = Number(key.slice(0, 4))
+    if (!Number.isInteger(year)) continue
+    if (year < min) min = year
+    if (year > max) max = year
+  }
+  const years: number[] = []
+  for (let year = max; year >= min; year -= 1) years.push(year)
+  return years
+}
+
 export function localTime(date: Date) {
   return [date.getHours(), date.getMinutes()].map((part) => String(part).padStart(2, '0')).join(':')
 }
