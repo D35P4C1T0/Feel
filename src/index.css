@@ -820,6 +820,7 @@
   padding: 0;
   border: 0;
   text-align: left;
+  transition: none;
 }
 .personalize-swatch {
   width: 1.05rem;
