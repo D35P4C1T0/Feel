@@ -74,6 +74,13 @@ export default function Settings({ settings, onChange, onWipe, language }: {
   const [exportError, setExportError] = useState(false)
   const nameInput = useRef<HTMLInputElement>(null)
   const messageInput = useRef<HTMLInputElement>(null)
+  const nameTimer = useRef<number>(0)
+  const messageTimer = useRef<number>(0)
+
+  useEffect(() => () => {
+    window.clearTimeout(nameTimer.current)
+    window.clearTimeout(messageTimer.current)
+  }, [])
 
   useEffect(() => {
     const fields = [[nameInput.current, settings.name], [messageInput.current, settings.reminder.message]] as const
@@ -92,6 +99,24 @@ export default function Settings({ settings, onChange, onWipe, language }: {
 
   function patchReminder(fields: Partial<Preferences['reminder']>) {
     return onChange((current) => ({ ...current, reminder: { ...current.reminder, ...fields } }))
+  }
+
+  function scheduleNameSave(value: string, immediate = false) {
+    window.clearTimeout(nameTimer.current)
+    if (immediate) {
+      if (value !== settings.name) void patch({ name: value })
+      return
+    }
+    nameTimer.current = window.setTimeout(() => { void patch({ name: value }) }, 250)
+  }
+
+  function scheduleMessageSave(value: string, immediate = false) {
+    window.clearTimeout(messageTimer.current)
+    if (immediate) {
+      if (value !== settings.reminder.message) void patchReminder({ message: value })
+      return
+    }
+    messageTimer.current = window.setTimeout(() => { void patchReminder({ message: value }) }, 250)
   }
 
   async function toggleReminders(enabled: boolean) {
@@ -149,7 +174,8 @@ export default function Settings({ settings, onChange, onWipe, language }: {
                   <div className="field">
                     <Label htmlFor="name">{t.yourName}</Label>
                     <Input id="name" ref={nameInput} autoComplete="given-name" placeholder={t.namePlaceholder} defaultValue={settings.name} maxLength={48}
-                      onChange={(event) => void patch({ name: event.target.value })} />
+                      onChange={(event) => scheduleNameSave(event.target.value)}
+                      onBlur={(event) => scheduleNameSave(event.target.value, true)} />
                   </div>
                   <div className="field">
                     <Label htmlFor="language">{t.language}</Label>
@@ -244,7 +270,8 @@ export default function Settings({ settings, onChange, onWipe, language }: {
                 <div className="field">
                   <Label htmlFor="reminder-message">{t.message}</Label>
                   <Input id="reminder-message" ref={messageInput} defaultValue={settings.reminder.message} maxLength={120}
-                    onChange={(event) => void patchReminder({ message: event.target.value })}
+                    onChange={(event) => scheduleMessageSave(event.target.value)}
+                    onBlur={(event) => scheduleMessageSave(event.target.value, true)}
                     placeholder={defaultReminderMessage} />
                 </div>
               </div>

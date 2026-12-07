@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { complexEmotions, coreEmotions, neutralEmotion } from '../src/lib/emotions.ts'
 import { emotionLabel } from '../src/lib/i18n.ts'
-import { constellationGrades, dateKey, defaultJournal, grade, groupEntries, localTime, mergeEntries, monthGridWeeks, parseDay, pickerYears, shiftMonths, swipeMonthDirection, trend, validGrades, wheelGrades, yearDays } from '../src/lib/journal.ts'
+import { constellationGrades, createId, dateKey, defaultJournal, grade, groupEntries, localTime, mergeEntries, monthGridWeeks, parseDay, pickerYears, shiftMonths, swipeMonthDirection, trend, validGrades, wheelGrades, yearDays } from '../src/lib/journal.ts'
 
 test('the wheel grades Neutral at center, pure emotions on spokes, and 2-way blends at boundaries', () => {
   assert.deepEqual(wheelGrades({ x: 0, y: 0 }).map(({ id, value }) => [id, value]), [['neutral', 0]])
@@ -123,7 +123,27 @@ test('mergeEntries matches incremental live saves and retroactive batch merges',
   const incremental = [a, b, c].reduce((acc, entry) => mergeEntries([...acc, entry]), [])
   assert.deepEqual(batch, incremental)
   assert.equal(batch.length, 2)
+  assert.equal(mergeEntries(batch).length, batch.length)
   assert.equal(defaultJournal.settings.reminder.message, '')
+})
+
+test('createId generates unique UUIDs even when crypto.randomUUID is unavailable', () => {
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  assert.match(createId(), uuidPattern)
+  const original = globalThis.crypto
+  Object.defineProperty(globalThis, 'crypto', {
+    configurable: true,
+    value: { getRandomValues: original.getRandomValues.bind(original) },
+  })
+  try {
+    const first = createId()
+    const second = createId()
+    assert.match(first, uuidPattern)
+    assert.match(second, uuidPattern)
+    assert.notEqual(first, second)
+  } finally {
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: original })
+  }
 })
 
 test('all photo emotions exist and are localized in both Italian and English', () => {
