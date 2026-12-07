@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, PointerEvent, Ref } from 'react'
 import { ArrowLeft, CalendarDays, Check, Clock3, NotebookPen, Plus, X } from 'lucide-react'
 import { EmotionIcon } from '@/components/emotion-icon'
+import { ScrollHint } from '@/components/scroll-hint'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from '@/components/ui/drawer'
@@ -10,16 +11,17 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { complexEmotions, constellationEmotions, emotionStyle, entryModes, neutralEmotion, wheelEmotions } from '@/lib/emotions'
+import { complexEmotions, constellationEmotions, emotionStyle, emotionValue, entryModes, neutralEmotion, wheelEmotions } from '@/lib/emotions'
 import type { Emotion } from '@/lib/emotions'
 import { emotionLabel, getMessages } from '@/lib/i18n'
 import type { Language } from '@/lib/i18n'
-import { constellationGrades, dateKey, grade, localTime, noteLimit, validGrades, wheelGrades } from '@/lib/journal'
+import { constellationGrades, createId, dateKey, grade, localTime, noteLimit, validGrades, wheelGrades } from '@/lib/journal'
 import type { Entry, Grade } from '@/lib/journal'
 
 type Mode = typeof entryModes[number]['id']
 type Point = NonNullable<Entry['point']>
 type ConstellationState = { values: Record<string, number>; order: string[]; neutral: boolean }
+type ComplexSelection = Grade & { saveForFuture?: boolean }
 
 const center: Point = { x: 0, y: 0 }
 const emptyConstellation: ConstellationState = { values: {}, order: [], neutral: false }
@@ -414,21 +416,26 @@ function ConstellationPicker({ state, onChange, language }: {
   )
 }
 
-function EmotionChoices({ options, selected, onSelect, language }: {
+function EmotionChoices({ options, selectedValues, onSelect, language }: {
   options: Emotion[]
-  selected: Emotion | null
+  selectedValues: Map<string, number>
   onSelect: (emotion: Emotion) => void
   language: Language
 }) {
   return (
     <div className="emotion-choices">
-      {options.map((emotion) => (
-        <Button key={emotion.id} type="button" variant="outline" className="emotion-choice"
-          aria-pressed={selected?.id === emotion.id} onClick={() => onSelect(emotion)}>
-          <EmotionIcon emotion={emotion} />
-          <span>{emotionLabel(emotion, language)}</span>
-        </Button>
-      ))}
+      {options.map((emotion) => {
+        const value = selectedValues.get(emotion.id)
+        const isSelected = value !== undefined
+        return (
+          <Button key={emotion.id} type="button" variant="outline" className="emotion-choice"
+            aria-pressed={isSelected} onClick={() => onSelect(emotion)}>
+            <EmotionIcon emotion={emotion} />
+            <span className="emotion-choice-name">{emotionLabel(emotion, language)}</span>
+            {value ? <strong className="emotion-choice-value">{value}</strong> : null}
+          </Button>
+        )
+      })}
     </div>
   )
 }
@@ -461,15 +468,18 @@ export default function Composer({ day, open, onOpenChange, onCloseFocus, savedE
   onOpenChange: (open: boolean) => void
   onCloseFocus: () => void
   savedEmotions: Emotion[]
-  onSave: (entry: Entry, emotion?: Emotion) => Promise<boolean>
+  onSave: (entry: Entry, emotions?: Emotion[]) => Promise<boolean>
   language: Language
 }) {
   const t = getMessages(language).composer
+  const scrollDownLabel = getMessages(language).status.scrollDown
   const [mode, setMode] = useState<Mode>('wheel')
   const [point, setPoint] = useState<Point | null>(null)
   const [constellation, setConstellation] = useState<ConstellationState>(emptyConstellation)
-  const [complex, setComplex] = useState<Grade | null>(null)
+  const [complexGrades, setComplexGrades] = useState<ComplexSelection[]>([])
+  const [activeComplexId, setActiveComplexId] = useState<string | null>(null)
   const complexIntensity = useRef<HTMLFieldSetElement>(null)
+  const complexScrollRef = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const [personal, setPersonal] = useState(false)
   const [personalName, setPersonalName] = useState('')
@@ -487,36 +497,104 @@ export default function Composer({ day, open, onOpenChange, onCloseFocus, savedE
 
   const isToday = entryDay === todayKey
   const personalEmotion = { id: 'personal', name: personalName.trim(), color: personalColor }
+  const activeComplex = complexGrades.find((item) => item.id === activeComplexId) ?? complexGrades.at(-1) ?? null
+  const selectedComplexValues = new Map(complexGrades.map((item) => [item.id, item.value]))
+  const hasValidPersonal = Boolean(personalEmotion.name && personalValue)
+  const complexCleanGrades = complexGrades.map((item) => grade(item, item.value))
+  const complexRatedGrades = complexCleanGrades.filter((item) => item.value > 0)
+  const complexDraftGrades: Grade[] = personal
+    ? hasValidPersonal
+      ? [...complexRatedGrades, grade(personalEmotion, personalValue)]
+      : []
+    : complexCleanGrades
   const grades = {
     wheel: point ? wheelGrades(point) : [],
     custom: constellationGrades(constellation.values, constellation.neutral),
-    complex: personal
-      ? personalEmotion.name && personalValue ? [grade(personalEmotion, personalValue)] : []
-      : complex?.value ? [complex] : [],
+    complex: complexDraftGrades,
   }[mode]
   const canSave = validGrades(grades) && Boolean(entryDay) && entryDay <= todayKey
+
+  function resolvePersonalEmotion(): Emotion {
+    return savedEmotions.find((emotion) => emotion.name.toLowerCase() === personalEmotion.name.toLowerCase() &&
+      emotion.color === personalEmotion.color) ?? { ...personalEmotion, id: createId() }
+  }
+
+  function toggleComplexEmotion(emotion: Emotion) {
+    const exists = complexGrades.some((item) => item.id === emotion.id)
+    if (exists) {
+      const next = complexGrades.filter((item) => item.id !== emotion.id)
+      setComplexGrades(next)
+      if (activeComplexId === emotion.id) setActiveComplexId(next.at(-1)?.id ?? null)
+      return
+    }
+    setComplexGrades([...complexGrades, grade(emotion, 0)])
+    setActiveComplexId(emotion.id)
+    requestAnimationFrame(() => complexIntensity.current?.focus())
+  }
+
+  function rateComplexEmotion(id: string, value: number) {
+    setComplexGrades((current) => current.map((item) => item.id === id ? { ...item, value } : item))
+  }
+
+  function removeComplexEmotion(id: string) {
+    const next = complexGrades.filter((item) => item.id !== id)
+    setComplexGrades(next)
+    if (activeComplexId === id) setActiveComplexId(next.at(-1)?.id ?? null)
+  }
+
+  function addPersonalToComplex() {
+    if (!hasValidPersonal) return
+    const resolved = resolvePersonalEmotion()
+    const nextItem: ComplexSelection = { ...grade(resolved, personalValue), saveForFuture: reuse }
+    setComplexGrades((current) => {
+      const exists = current.some((item) => item.id === resolved.id)
+      return exists ? current.map((item) => item.id === resolved.id ? nextItem : item) : [...current, nextItem]
+    })
+    setActiveComplexId(resolved.id)
+    setPersonalName('')
+    setPersonalValue(0)
+    setReuse(false)
+    setPersonal(false)
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!canSave || saving) return
     setSaving(true)
     setError(false)
-    const customEmotion = mode === 'complex' && personal
-      ? savedEmotions.find((emotion) => emotion.name.toLowerCase() === personalEmotion.name.toLowerCase() &&
-        emotion.color === personalEmotion.color) ?? { ...personalEmotion, id: crypto.randomUUID() }
-      : undefined
-    const keptGrades = customEmotion ? [grade(customEmotion, personalValue)] : grades
-    const entry: Entry = {
-      id: crypto.randomUUID(),
-      day: entryDay,
-      time: time || localTime(new Date()),
-      grades: keptGrades,
-      note: notes.trim(),
-      ...(mode === 'wheel' && point ? { point } : {}),
+    try {
+      const customEmotion = mode === 'complex' && personal && hasValidPersonal ? resolvePersonalEmotion() : undefined
+      const emotionsToSave: Emotion[] = []
+      let keptGrades = grades
+      if (mode === 'complex') {
+        const byId = new Map<string, Grade>()
+        for (const item of complexGrades) {
+          if (personal && item.value <= 0) continue
+          const clean: Grade = { id: item.id, name: item.name, color: item.color, value: item.value }
+          byId.set(clean.id, clean)
+          if (item.saveForFuture) emotionsToSave.push(emotionValue(clean))
+        }
+        if (customEmotion) {
+          byId.set(customEmotion.id, grade(customEmotion, personalValue))
+          if (reuse) emotionsToSave.push(emotionValue(customEmotion))
+        }
+        keptGrades = [...byId.values()].sort((a, b) => b.value - a.value)
+      }
+      const entry: Entry = {
+        id: createId(),
+        day: entryDay,
+        time: time || localTime(new Date()),
+        grades: keptGrades,
+        note: notes.trim(),
+        ...(mode === 'wheel' && point ? { point } : {}),
+      }
+      if (await onSave(entry, emotionsToSave)) onOpenChange(false)
+      else setError(true)
+    } catch {
+      setError(true)
+    } finally {
+      setSaving(false)
     }
-    if (await onSave(entry, reuse ? customEmotion : undefined)) onOpenChange(false)
-    else setError(true)
-    setSaving(false)
   }
 
   return (
@@ -554,7 +632,7 @@ export default function Composer({ day, open, onOpenChange, onCloseFocus, savedE
                 </TabsList>
                 <TabsContent value="wheel"><WheelPicker point={point} onPoint={setPoint} language={language} /></TabsContent>
                 <TabsContent value="custom"><ConstellationPicker state={constellation} onChange={setConstellation} language={language} /></TabsContent>
-                <TabsContent value="complex">
+                <TabsContent value="complex" ref={complexScrollRef} className="composer-complex-scroll">
                   <Button type="button" variant="outline" className="personal-toggle" aria-pressed={personal} onClick={() => setPersonal(!personal)}>
                     {personal ? <ArrowLeft /> : <Plus />} {personal ? t.backToList : t.nameYourOwn}
                   </Button>
@@ -570,19 +648,52 @@ export default function Composer({ day, open, onOpenChange, onCloseFocus, savedE
                       </div>
                       <Intensity emotion={{ ...personalEmotion, name: personalEmotion.name || t.personalFallback }} value={personalValue} onValue={setPersonalValue} language={language} />
                       <Label className="reuse-emotion"><Switch checked={reuse} onCheckedChange={setReuse} /> {t.saveEmotionFuture}</Label>
+                      <Button type="button" variant="secondary" className="personal-add" disabled={!hasValidPersonal} onClick={addPersonalToComplex}>
+                        <Plus /> {t.addPersonalToBlend}
+                      </Button>
                     </div>
                   ) : (
                     <>
-                      {complex && <Intensity emotion={complex} value={complex.value} fieldsetRef={complexIntensity}
-                        onValue={(value) => setComplex(grade(complex, value))} language={language} />}
-                      <EmotionChoices options={[...savedEmotions, ...complexEmotions]} selected={complex} language={language} onSelect={(emotion) => {
-                        setComplex(grade(emotion, 0))
-                        requestAnimationFrame(() => complexIntensity.current?.focus())
-                      }} />
+                      {complexGrades.length > 0 ? (
+                        <div className="complex-selected" role="group" aria-label={t.complexSelectedAria}>
+                          {complexGrades.map((item) => {
+                            const label = emotionLabel(item, language)
+                            const isActive = activeComplex?.id === item.id
+                            return (
+                              <div key={item.id} className="complex-chip" style={emotionStyle(item.color)}
+                                data-active={isActive} data-unrated={item.value === 0}>
+                                <button type="button" className="complex-chip-select" aria-pressed={isActive}
+                                  aria-label={t.rateEmotionAria(label)} onClick={() => {
+                                    setActiveComplexId(item.id)
+                                    requestAnimationFrame(() => complexIntensity.current?.focus())
+                                  }}>
+                                  <EmotionIcon emotion={item} />
+                                  <span>{label}</span>
+                                  <strong>{item.value > 0 ? `${item.value}/10` : '—'}</strong>
+                                </button>
+                                <button type="button" className="complex-chip-remove"
+                                  aria-label={t.removeEmotionAria(label)} onClick={() => removeComplexEmotion(item.id)}>
+                                  <X size={13} aria-hidden />
+                                </button>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ) : (
+                        <p className="complex-hint">{t.complexHint}</p>
+                      )}
+                      {activeComplex && (
+                        <Intensity emotion={activeComplex} value={activeComplex.value} fieldsetRef={complexIntensity}
+                          onValue={(value) => rateComplexEmotion(activeComplex.id, value)} language={language} />
+                      )}
+                      <EmotionChoices options={[...savedEmotions, ...complexEmotions]} selectedValues={selectedComplexValues}
+                        language={language} onSelect={toggleComplexEmotion} />
                     </>
                   )}
                 </TabsContent>
               </Tabs>
+              <ScrollHint targetRef={complexScrollRef} active={mode === 'complex'}
+                watchKey={`${open}-${mode}-${personal}-${complexGrades.length}-${notesOpen}`} label={scrollDownLabel} />
             </div>
             <CollapsibleContent className="notes-content" data-vaul-no-drag="">
               <Label htmlFor="entry-notes" className="sr-only">{t.notesLabel}</Label>

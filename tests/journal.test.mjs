@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { coreEmotions } from '../src/lib/emotions.ts'
-import { constellationGrades, dateKey, grade, groupEntries, localTime, monthGridWeeks, parseDay, pickerYears, shiftMonths, swipeMonthDirection, trend, validGrades, wheelGrades, yearDays } from '../src/lib/journal.ts'
+import { complexEmotions, coreEmotions, neutralEmotion } from '../src/lib/emotions.ts'
+import { emotionLabel } from '../src/lib/i18n.ts'
+import { constellationGrades, dateKey, defaultJournal, grade, groupEntries, localTime, mergeEntries, monthGridWeeks, parseDay, pickerYears, shiftMonths, swipeMonthDirection, trend, validGrades, wheelGrades, yearDays } from '../src/lib/journal.ts'
 
 test('the wheel grades Neutral at center, pure emotions on spokes, and 2-way blends at boundaries', () => {
   assert.deepEqual(wheelGrades({ x: 0, y: 0 }).map(({ id, value }) => [id, value]), [['neutral', 0]])
@@ -76,4 +77,67 @@ test('calendar month shifting and swipe thresholds avoid month overflow and shor
   assert.equal(novWeeks.length, 6)
   assert.equal(dateKey(novWeeks[0][0]), '2026-10-26')
   assert.equal(dateKey(novWeeks[5][6]), '2026-12-06')
+})
+
+test('mergeEntries merges entries within 5 minutes retroactively while preserving emotions and levels', () => {
+  const [joy, sadness, anger] = coreEmotions
+  const relief = complexEmotions.find((e) => e.id === 'relief')
+  const entries = [
+    { id: '1', day: '2026-04-10', time: '09:00', grades: [grade(joy, 6)], note: 'Morning walk' },
+    { id: '2', day: '2026-04-10', time: '09:00', grades: [grade(relief, 8)], note: '' },
+    { id: '3', day: '2026-04-10', time: '09:04', grades: [grade(joy, 9), grade(sadness, 3)], note: 'Feeling better' },
+    { id: '4', day: '2026-04-10', time: '09:09', grades: [grade(anger, 5)], note: 'Separate entry' },
+  ]
+  const merged = mergeEntries(entries)
+  assert.equal(merged.length, 2)
+  assert.equal(merged[0].id, '1')
+  assert.equal(merged[0].time, '09:00')
+  assert.deepEqual(merged[0].grades.map(({ id, value }) => [id, value]), [['joy', 9], ['relief', 8], ['sadness', 3]])
+  assert.equal(merged[0].note, 'Morning walk\nFeeling better')
+  assert.equal(merged[1].id, '4')
+  assert.deepEqual(merged[1].grades.map(({ id, value }) => [id, value]), [['anger', 5]])
+  // Idempotent
+  assert.deepEqual(mergeEntries(merged), merged)
+})
+
+test('mergeEntries handles midnight rollover, neutral replacement, and duplicate notes', () => {
+  const [joy] = coreEmotions
+  const entries = [
+    { id: 'a', day: '2026-04-10', time: '23:58', grades: [grade(neutralEmotion, 0)], note: 'Late night' },
+    { id: 'b', day: '2026-04-11', time: '00:01', grades: [grade(joy, 7)], note: 'Late night' },
+  ]
+  const merged = mergeEntries(entries)
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].day, '2026-04-10')
+  assert.equal(merged[0].time, '23:58')
+  assert.deepEqual(merged[0].grades.map(({ id, value }) => [id, value]), [['joy', 7]])
+  assert.equal(merged[0].note, 'Late night')
+})
+
+test('mergeEntries matches incremental live saves and retroactive batch merges', () => {
+  const [joy, sadness, anger] = coreEmotions
+  const a = { id: 'a', day: '2026-04-10', time: '09:00', grades: [grade(joy, 6)], note: '' }
+  const b = { id: 'b', day: '2026-04-10', time: '09:03', grades: [grade(sadness, 4)], note: '' }
+  const c = { id: 'c', day: '2026-04-10', time: '09:06', grades: [grade(anger, 5)], note: '' }
+  const batch = mergeEntries([a, b, c])
+  const incremental = [a, b, c].reduce((acc, entry) => mergeEntries([...acc, entry]), [])
+  assert.deepEqual(batch, incremental)
+  assert.equal(batch.length, 2)
+  assert.equal(defaultJournal.settings.reminder.message, '')
+})
+
+test('all photo emotions exist and are localized in both Italian and English', () => {
+  const all = [...coreEmotions, ...complexEmotions]
+  const italianNames = new Set(all.map((emotion) => emotionLabel(emotion, 'it')))
+  for (const expected of [
+    'Allegria', 'Speranza', 'Stupore', 'Sollievo', 'Sicurezza', 'Soddisfazione',
+    'Felicità', 'Passione', 'Entusiasmo', 'Agitazione', 'Coraggio', 'Orgoglio',
+    'Calma', 'Curiosità', 'Riconoscenza', 'Tranquillità',
+  ]) {
+    assert.ok(italianNames.has(expected), `Missing Italian emotion: ${expected}`)
+  }
+  for (const emotion of all) {
+    assert.ok(emotionLabel(emotion, 'en').length > 0)
+    assert.ok(emotionLabel(emotion, 'it').length > 0)
+  }
 })

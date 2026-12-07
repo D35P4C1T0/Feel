@@ -1,9 +1,10 @@
 import type { CSSProperties } from 'react'
 import {
-  Aperture, AudioLines, BadgeCheck, Bird, Blend, BookOpen, CircleHelp, Cloud,
-  CloudLightning, CloudRain, Compass, Droplet, Eye, Flame, Flower2, Gem, HandHeart,
-  Heart, HeartCrack, Hourglass, Leaf, Moon, Mountain, Palette, PartyPopper, ScanFace,
-  ShieldAlert, Shell, Smile, Sparkles, Star, Sun, Telescope, Waves, Wind, Zap,
+  Activity, Aperture, AudioLines, Award, BadgeCheck, Bird, Blend, BookOpen, CircleHelp, Cloud,
+  CloudLightning, CloudRain, Compass, Droplet, Eye, Feather, Flame, FlameKindling, Flower2, Gem,
+  HandHeart, Heart, HeartCrack, HeartHandshake, Hourglass, Laugh, Leaf, Moon, Mountain, Palette,
+  PartyPopper, ScanFace, Shield, ShieldAlert, ShieldCheck, Shell, Smile, Sparkles, Star, Sun,
+  SunMedium, Sunrise, Telescope, WandSparkles, Waves, Wind, Zap,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
@@ -28,28 +29,39 @@ export const coreEmotions = [
   emotion('calmness', 'Calmness', '#51885e', Waves, 'Peacefulness, relaxation and tranquillity.'),
 ]
 
-// Adapted from Cowen & Keltner (2017), omitting near-duplicates of the core scale.
+// Adapted from Cowen & Keltner (2017) plus additional nuances, omitting near-duplicates of the core scale.
 export const complexEmotions = [
   emotion('admiration', 'Admiration', '#916580', Star),
   emotion('adoration', 'Adoration', '#a45880', Flower2),
   emotion('aesthetic-appreciation', 'Aesthetic appreciation', '#6e6daf', Palette),
+  emotion('agitation', 'Agitation', '#a65a52', Activity),
+  emotion('amazement', 'Amazement', '#9c6a9e', WandSparkles),
   emotion('amusement', 'Amusement', '#a87926', Smile),
   emotion('anxiety', 'Anxiety', '#795f9b', AudioLines),
   emotion('awe', 'Awe', '#715fa9', Mountain),
   emotion('awkwardness', 'Awkwardness', '#a36466', ScanFace),
   emotion('boredom', 'Boredom', '#80756b', Moon),
+  emotion('cheerfulness', 'Cheerfulness', '#c99230', Laugh),
+  emotion('confidence', 'Confidence', '#498078', ShieldCheck),
   emotion('confusion', 'Confusion', '#6f778a', CircleHelp),
+  emotion('courage', 'Courage', '#b5623c', Shield),
   emotion('craving', 'Craving', '#a75d46', Droplet),
   emotion('empathic-pain', 'Empathic pain', '#965b78', HeartCrack),
   emotion('entrancement', 'Entrancement', '#8671a2', Aperture),
   emotion('excitement', 'Excitement', '#be6345', PartyPopper),
+  emotion('gratitude', 'Gratitude', '#738559', HeartHandshake),
+  emotion('happiness', 'Happiness', '#be8632', SunMedium),
+  emotion('hope', 'Hope', '#5c8a72', Sunrise),
   emotion('horror', 'Horror', '#864858', CloudLightning),
   emotion('interest', 'Interest', '#477e88', Eye),
   emotion('nostalgia', 'Nostalgia', '#947151', BookOpen),
+  emotion('passion', 'Passion', '#b8475a', FlameKindling),
+  emotion('pride', 'Pride', '#9d7539', Award),
   emotion('relief', 'Relief', '#547e6c', Wind),
   emotion('romance', 'Romance', '#ae567b', Bird),
   emotion('satisfaction', 'Satisfaction', '#82824e', Gem),
   emotion('sexual-desire', 'Sexual desire', '#a3535e', Sparkles),
+  emotion('tranquility', 'Tranquility', '#54858c', Feather),
 ]
 
 export const neutralEmotion = emotion('neutral', 'Neutral', '#82776f', Cloud)

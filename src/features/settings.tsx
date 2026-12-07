@@ -4,7 +4,7 @@ import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, v
 import { CSS } from '@dnd-kit/utilities'
 import { Bell, CalendarDays, Check, ChevronDown, Download, GripVertical, LayoutGrid, Palette, Shield, Trash2 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -270,6 +270,7 @@ export default function Settings({ settings, onChange, onWipe, language }: {
               <AlertDialogTrigger asChild><Button variant="destructive" className="setting-action">{t.deleteAllData}</Button></AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
+                  <AlertDialogMedia><Trash2 aria-hidden /></AlertDialogMedia>
                   <AlertDialogTitle>{t.deleteAllTitle}</AlertDialogTitle>
                   <AlertDialogDescription>{t.deleteAllDesc}</AlertDialogDescription>
                 </AlertDialogHeader>
@@ -278,10 +279,10 @@ export default function Settings({ settings, onChange, onWipe, language }: {
                   <Input id="delete-confirmation" value={confirmation} onChange={(event) => setConfirmation(event.target.value)}
                     autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={deleting} />
                 </div>
-                {wipeError && <p role="alert">{t.deleteError}</p>}
+                {wipeError && <p role="alert" className="text-center text-sm text-destructive">{t.deleteError}</p>}
                 <AlertDialogFooter>
-                  <AlertDialogCancel disabled={deleting}>{t.cancel}</AlertDialogCancel>
-                  <Button variant="destructive" disabled={deleting || confirmation !== deletePhrase} onClick={() => void wipe()}>
+                  <AlertDialogCancel variant="secondary" disabled={deleting}>{t.cancel}</AlertDialogCancel>
+                  <Button variant="destructive" className="bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive dark:hover:bg-destructive/90" disabled={deleting || confirmation !== deletePhrase} onClick={() => void wipe()}>
                     {deleting ? t.deleting : t.deletePermanently}
                   </Button>
                 </AlertDialogFooter>

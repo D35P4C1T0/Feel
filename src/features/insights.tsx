@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { BarChart3, Grid3X3 } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
+import { ScrollHint } from '@/components/scroll-hint'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
@@ -21,6 +22,7 @@ export default function Insights({ journal, today, language, onEmotionColor }: {
   onEmotionColor?: (color: string | null) => void
 }) {
   const t = getMessages(language).insights
+  const scrollDownLabel = getMessages(language).status.scrollDown
   const locale = localeOf(language)
   const dateLabel = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric' }), [locale])
   const monthLabel = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short' }), [locale])
@@ -28,6 +30,7 @@ export default function Insights({ journal, today, language, onEmotionColor }: {
   const [emotionId, setEmotionId] = useState('')
   const [year, setYear] = useState(today.getFullYear())
   const [inspected, setInspected] = useState('')
+  const mosaicScrollRef = useRef<HTMLDivElement>(null)
 
   const catalog = useMemo(() => {
     const byId = new Map<string, Emotion>(
@@ -123,20 +126,23 @@ export default function Insights({ journal, today, language, onEmotionColor }: {
             {years.map((value) => <NativeSelectOption key={value}>{value}</NativeSelectOption>)}
           </NativeSelect>
         </div>
-        <div className="mosaic-scroll" role="region" tabIndex={0} aria-label={t.mosaicRegionAria(year)}>
-          <div className="mosaic-layout">
-            {cells.filter(({ date }) => date.getDate() === 1).map(({ key, week, date }) => (
-              <span aria-hidden className="mosaic-month" key={key} style={{ '--week': week } as CSSProperties}>{monthLabel.format(date)}</span>
-            ))}
-            {cells.map(({ key, formattedDate, day, week, strongest }) => {
-              const slot = { '--day': day, '--week': week } as CSSProperties
-              if (!strongest) return <span aria-hidden className="mosaic-tile" key={key} style={slot} title={formattedDate} />
-              const label = `${formattedDate}: ${emotionLabel(strongest, language)} ${strongest.value}/10`
-              return <Button key={key} variant="ghost" className="mosaic-tile mosaic-filled"
-                aria-label={label} aria-pressed={inspected === key} title={label} onClick={() => setInspected(key)}
-                style={{ ...slot, backgroundColor: `color-mix(in srgb, ${strongest.color} ${20 + 8 * strongest.value}%, var(--muted))` }} />
-            })}
+        <div className="scroll-hint-wrap">
+          <div ref={mosaicScrollRef} className="mosaic-scroll" role="region" tabIndex={0} aria-label={t.mosaicRegionAria(year)}>
+            <div className="mosaic-layout">
+              {cells.filter(({ date }) => date.getDate() === 1).map(({ key, week, date }) => (
+                <span aria-hidden className="mosaic-month" key={key} style={{ '--week': week } as CSSProperties}>{monthLabel.format(date)}</span>
+              ))}
+              {cells.map(({ key, formattedDate, day, week, strongest }) => {
+                const slot = { '--day': day, '--week': week } as CSSProperties
+                if (!strongest) return <span aria-hidden className="mosaic-tile" key={key} style={slot} title={formattedDate} />
+                const label = `${formattedDate}: ${emotionLabel(strongest, language)} ${strongest.value}/10`
+                return <Button key={key} variant="ghost" className="mosaic-tile mosaic-filled"
+                  aria-label={label} aria-pressed={inspected === key} title={label} onClick={() => setInspected(key)}
+                  style={{ ...slot, backgroundColor: `color-mix(in srgb, ${strongest.color} ${20 + 8 * strongest.value}%, var(--muted))` }} />
+              })}
+            </div>
           </div>
+          <ScrollHint targetRef={mosaicScrollRef} watchKey={`${year}-${emotionId}`} label={scrollDownLabel} />
         </div>
         <div className="mosaic-footer">
           <p aria-live="polite">{checkLabel || t.mosaicHint}</p>

@@ -34,11 +34,26 @@ export const defaultJournal: Journal = {
     language: 'it',
     weekStartsOn: 1,
     layout: [{ id: 'calendar', visible: true }, { id: 'entries', visible: true }],
-    reminder: { enabled: false, time: '20:00', message: 'Take a moment to check in with yourself.' },
+    reminder: { enabled: false, time: '20:00', message: '' },
   },
 }
 
 export const noteLimit = 2000
+
+export function createId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16)
+    crypto.getRandomValues(bytes)
+    bytes[6] = (bytes[6] & 0x0f) | 0x40
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`
+}
 
 export function dateKey(date: Date) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
@@ -158,6 +173,59 @@ export function validGrades(grades: Grade[]) {
 
 export function peakGrade(entry: Entry) {
   return entry.grades.reduce((peak, current) => current.value > peak.value ? current : peak)
+}
+
+export const mergeWindowMinutes = 5
+
+export function entryMinutes(entry: Pick<Entry, 'day' | 'time'>) {
+  const [year, month, day] = entry.day.split('-').map(Number)
+  const [hours, minutes] = entry.time.split(':').map(Number)
+  return Math.floor(Date.UTC(year, month - 1, day, hours || 0, minutes || 0) / 60_000)
+}
+
+function mergeGrades(existing: Grade[], incoming: Grade[]): Grade[] {
+  const byId = new Map<string, Grade>()
+  for (const item of existing) byId.set(item.id, item)
+  for (const item of incoming) byId.set(item.id, item)
+  const nonNeutral = [...byId.values()].filter((item) => item.id !== 'neutral')
+  if (nonNeutral.length > 0) return nonNeutral.sort((a, b) => b.value - a.value)
+  return [...byId.values()]
+}
+
+function mergeNotes(existing: string, incoming: string) {
+  const a = existing.trim()
+  const b = incoming.trim()
+  if (!a) return b
+  if (!b) return a
+  if (a === b) return a
+  return `${a}\n${b}`
+}
+
+export function mergeEntries(entries: Entry[], windowMinutes = mergeWindowMinutes): Entry[] {
+  if (entries.length < 2) return entries
+  const ordered = entries
+    .map((entry, index) => ({ entry, index, minutes: entryMinutes(entry) }))
+    .sort((a, b) => a.minutes - b.minutes || a.index - b.index)
+
+  const merged: Entry[] = []
+  let anchorMinutes = -Infinity
+
+  for (const { entry, minutes } of ordered) {
+    const previous = merged.at(-1)
+    if (previous && minutes - anchorMinutes < windowMinutes) {
+      merged[merged.length - 1] = {
+        ...previous,
+        grades: mergeGrades(previous.grades, entry.grades),
+        note: mergeNotes(previous.note, entry.note),
+        ...(entry.point ? { point: entry.point } : {}),
+      }
+    } else {
+      merged.push(entry)
+      anchorMinutes = minutes
+    }
+  }
+
+  return merged
 }
 
 export function groupEntries(entries: Entry[]) {

@@ -2,7 +2,7 @@ import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, use
 import type { ComponentProps, CSSProperties, PointerEvent } from 'react'
 import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Clock3, NotebookPen, Plus, Trash2 } from 'lucide-react'
 import type { MonthCaptionProps, MonthGridProps } from 'react-day-picker'
-import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Calendar, CalendarDayButton } from '@/components/ui/calendar'
 import { Card } from '@/components/ui/card'
@@ -604,24 +604,27 @@ export function JournalView({ day, month, onDay, onMonth, onDelete, onLog, days,
             <ol key={day} className="entry-list">
               {entries.map((entry, index) => (
                 <li key={entry.id} style={{ '--stagger': Math.min(index, 5) } as CSSProperties}>
-                  <div>
+                  <div className="entry-head">
                     <div className="entry-time"><Clock3 size={14} /> <time dateTime={`${day}T${entry.time}`}>{displayTime(entry.time, locale)}</time></div>
-                    <div className="entry-grades">
-                      {entry.grades.map((item) => (
-                        <span className="grade-chip" key={item.id} style={emotionStyle(item.color)}>
-                          <EmotionIcon emotion={item} />
-                          <span>{emotionLabel(item, language)}{item.value > 0 && <strong>{item.value}/10</strong>}</span>
-                        </span>
-                      ))}
-                    </div>
-                    {entry.note && <EntryNote note={entry.note} language={language} />}
+                    <Button variant="ghost" size="icon-sm" className="entry-delete" aria-haspopup="dialog"
+                      aria-label={t.deleteAria(displayTime(entry.time, locale))} onClick={(event) => {
+                        deleteTrigger.current = event.currentTarget
+                        setDeleteError(false)
+                        setDeleteTarget(entry)
+                      }}><Trash2 aria-hidden /></Button>
                   </div>
-                  <Button variant="ghost" size="icon-lg" className="entry-delete" aria-haspopup="dialog"
-                    aria-label={t.deleteAria(displayTime(entry.time, locale))} onClick={(event) => {
-                      deleteTrigger.current = event.currentTarget
-                      setDeleteError(false)
-                      setDeleteTarget(entry)
-                    }}><Trash2 aria-hidden /></Button>
+                  <div className="entry-grades" data-single={entry.grades.length === 1}>
+                    {entry.grades.map((item) => (
+                      <span className="grade-chip" key={item.id}
+                        style={{ ...emotionStyle(item.color), '--level': `${item.value * 10}%` } as CSSProperties}>
+                        <EmotionIcon emotion={item} />
+                        <span className="grade-chip-name">{emotionLabel(item, language)}</span>
+                        {item.value > 0 && <strong className="grade-chip-value">{item.value}/10</strong>}
+                        {item.value > 0 && <span className="grade-chip-bar" aria-hidden />}
+                      </span>
+                    ))}
+                  </div>
+                  {entry.note && <EntryNote note={entry.note} language={language} />}
                 </li>
               ))}
             </ol>
@@ -642,13 +645,14 @@ export function JournalView({ day, month, onDay, onMonth, onDelete, onLog, days,
           else dayHeading.current?.focus()
         }}>
           <AlertDialogHeader>
+            <AlertDialogMedia><Trash2 aria-hidden /></AlertDialogMedia>
             <AlertDialogTitle>{t.deleteTitle}</AlertDialogTitle>
             <AlertDialogDescription>{t.deleteDescription}</AlertDialogDescription>
           </AlertDialogHeader>
-          {deleteError && <p role="alert">{t.deleteError}</p>}
+          {deleteError && <p role="alert" className="text-center text-sm text-destructive">{t.deleteError}</p>}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t.cancel}</AlertDialogCancel>
-            <Button variant="destructive" disabled={deleting} onClick={() => void confirmDelete()}>
+            <AlertDialogCancel variant="secondary" disabled={deleting}>{t.cancel}</AlertDialogCancel>
+            <Button variant="destructive" className="bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive dark:hover:bg-destructive/90" disabled={deleting} onClick={() => void confirmDelete()}>
               {deleting ? t.deleting : t.deleteConfirm}
             </Button>
           </AlertDialogFooter>

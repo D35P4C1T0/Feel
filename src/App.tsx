@@ -2,8 +2,9 @@ import { Activity, lazy, startTransition, Suspense, useCallback, useEffect, useL
 import { AudioLines, Bell, CalendarDays, ChartNoAxesCombined, Plus, Settings2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { InsightsSkeleton, JournalSkeleton, SettingsSkeleton } from '@/components/page-skeleton'
+import { PageScrollHint } from '@/components/scroll-hint'
 import { JournalView } from '@/features/journal-view'
-import { dateKey, defaultJournal, groupEntries, localTime, parseDay } from '@/lib/journal'
+import { dateKey, defaultJournal, groupEntries, localTime, mergeEntries, parseDay } from '@/lib/journal'
 import type { Entry, Journal, Settings } from '@/lib/journal'
 import type { Emotion } from '@/lib/emotions'
 import { getMessages, localeOf } from '@/lib/i18n'
@@ -224,15 +225,22 @@ export default function App() {
     return mutate((current) => ({ ...current, settings: change(current.settings) }))
   }
 
-  async function saveEntry(entry: Entry, emotion?: Emotion) {
-    const saved = await mutate((current) => ({
-      ...current,
-      entries: [...current.entries, entry],
-      emotions: emotion && !current.emotions.some(({ id }) => id === emotion.id) ? [...current.emotions, emotion] : current.emotions,
-    }))
+  async function saveEntry(entry: Entry, emotions: Emotion[] = []) {
+    let wasMerged = false
+    const saved = await mutate((current) => {
+      const entries = mergeEntries([...current.entries, entry])
+      wasMerged = entries.length <= current.entries.length
+      const known = new Set(current.emotions.map(({ id }) => id))
+      const addedEmotions = emotions.filter((emotion) => !known.has(emotion.id))
+      return {
+        ...current,
+        entries,
+        emotions: addedEmotions.length ? [...current.emotions, ...addedEmotions] : current.emotions,
+      }
+    })
     if (saved) {
       selectDate(parseDay(entry.day))
-      setStatus(t.status.saved)
+      setStatus(wasMerged ? t.status.merged : t.status.saved)
     }
     return saved
   }
@@ -338,6 +346,7 @@ export default function App() {
           <JournalSkeleton label={t.status.opening} />
         )}
       </main>
+      <PageScrollHint active={!draft?.open} watchKey={`${page}-${day}-${journal?.entries.length ?? 0}`} label={t.status.scrollDown} />
       {draft && journal && (
         <Suspense fallback={null}>
           <Composer key={draft.id} day={draft.day} open={draft.open} savedEmotions={journal.emotions} onSave={saveEntry}
