@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { parseBackup } from '../src/lib/backup.ts'
 import { complexEmotions, coreEmotions, neutralEmotion } from '../src/lib/emotions.ts'
 import { emotionLabel } from '../src/lib/i18n.ts'
 import { constellationGrades, createId, dateKey, defaultJournal, grade, groupEntries, localTime, mergeEntries, monthGridWeeks, parseDay, pickerYears, shiftMonths, swipeMonthDirection, trend, validGrades, wheelGrades, yearDays } from '../src/lib/journal.ts'
@@ -52,7 +53,7 @@ test('trends include all check-ins per date and leave ungraded buckets empty', (
   assert.equal(week[0].value, null)
   assert.equal(week[2].value, 4)
   assert.equal(week[6].value, 8)
-  assert.equal(trend(entries, 'week', '', now, 0)[0].value, 6)
+  assert.equal(trend(entries, 'week', '', now, 0)[0].value, 6.3)
   assert.deepEqual(trend(entries, 'quarter', 'joy', now, 1).map(({ value }) => value), [null, 4, 8])
   assert.equal(groupEntries(entries).get('2026-01-04').length, 2)
 })
@@ -160,4 +161,17 @@ test('all photo emotions exist and are localized in both Italian and English', (
     assert.ok(emotionLabel(emotion, 'en').length > 0)
     assert.ok(emotionLabel(emotion, 'it').length > 0)
   }
+})
+
+test('backup restore preserves entries, custom emotions and preferences and rejects malformed data', () => {
+  const emotion = { id: 'my-emotion', name: 'My emotion', color: '#334455' }
+  const entry = { id: 'first', day: '2020-03-01', time: '10:00', grades: [grade(emotion, 8)], note: 'Hello' }
+  const journal = { ...defaultJournal, entries: [entry], emotions: [emotion] }
+  const restore = changes => parseBackup(JSON.stringify({ version: 1, ...journal, ...changes }))
+  assert.deepEqual(restore({}), journal)
+  assert.throws(() => restore({ version: 2 }))
+  assert.throws(() => restore({ entries: [entry, entry] }))
+  assert.throws(() => restore({ entries: [{ ...entry, grades: [] }] }))
+  assert.throws(() => restore({ entries: [{ ...entry, day: '2020-02-31' }] }))
+  assert.throws(() => restore({ settings: { ...journal.settings, layout: [] } }))
 })

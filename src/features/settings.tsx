@@ -53,7 +53,8 @@ function SortableSection({ id, visible, onVisible, label, reorderAria, showAria 
   )
 }
 
-export default function Settings({ settings, onChange, onWipe, language }: {
+export default function Settings({ restore, settings, onChange, onWipe, language }: {
+  restore: (file: File) => void
   settings: Preferences
   onChange: (change: (current: Preferences) => Preferences) => Promise<boolean>
   onWipe: () => Promise<boolean>
@@ -281,6 +282,7 @@ export default function Settings({ settings, onChange, onWipe, language }: {
             <h2><SettingsTitle icon={Shield}>{t.yourData}</SettingsTitle></h2>
             <p>{t.yourDataDesc}</p>
             <Button variant="outline" className="setting-action" onClick={() => void download()}><Download /> {t.exportData}</Button>
+            <label className="restore">{language === 'it' ? 'Ripristina da backup' : 'Restore backup'}<input type="file" accept=".json" onChange={e => { const f = e.target.files?.[0]; if (f) restore(f); e.target.value = '' }} /></label>
             {exportError && <p role="alert">{t.exportError}</p>}
           </Card>
           <Card className="panel settings-panel danger-panel">

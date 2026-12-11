@@ -1,5 +1,5 @@
 import { Activity, lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { AudioLines, Bell, CalendarDays, ChartNoAxesCombined, Plus, Settings2, X } from 'lucide-react'
+import { AudioLines, Bell, CalendarDays, ChartNoAxesCombined, PenLine, Plus, Settings2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { InsightsSkeleton, JournalSkeleton, SettingsSkeleton } from '@/components/page-skeleton'
 import { PageScrollHint } from '@/components/scroll-hint'
@@ -10,6 +10,7 @@ import type { Emotion } from '@/lib/emotions'
 import { getMessages, localeOf } from '@/lib/i18n'
 import type { Language } from '@/lib/i18n'
 import { boostScrollRefreshRate } from '@/lib/scroll-refresh'
+import { parseBackup } from '@/lib/backup'
 import { readJournal, writeJournal } from '@/lib/storage'
 
 const loadComposer = () => import('@/features/composer')
@@ -49,11 +50,11 @@ export default function App() {
   const [todayKey, setTodayKey] = useState(() => dateKey(new Date()))
   const [day, setDay] = useState(todayKey)
   const [month, setMonth] = useState(() => parseDay(todayKey))
-  const [draft, setDraft] = useState<{ day: string; id: number; open: boolean } | null>(null)
+  const [draft, setDraft] = useState<{ day: string; id: number; open: boolean; entry?: Entry } | null>(null)
   const [status, setStatus] = useState('')
   const [reminder, setReminder] = useState('')
   const [warmPanels, setWarmPanels] = useState(false)
-  const [insightColor, setInsightColor] = useState<string | null>(null)
+  const [deleted, setDeleted] = useState<Entry>()
   const channel = useRef<BroadcastChannel | null>(null)
   const logButton = useRef<HTMLButtonElement>(null)
   const mainRef = useRef<HTMLElement>(null)
@@ -61,7 +62,7 @@ export default function App() {
   const today = useMemo(() => parseDay(todayKey), [todayKey])
   const days = useMemo(() => groupEntries(journal?.entries ?? []), [journal?.entries])
   const color = journal?.settings.color ?? defaultJournal.settings.color
-  const activeColor = page === 'insights' && insightColor ? insightColor : color
+  const activeColor = color
   const darkMode = journal?.settings.darkMode ?? false
   const language: Language = journal?.settings.language ?? defaultJournal.settings.language ?? 'it'
   const t = getMessages(language)
@@ -218,7 +219,7 @@ export default function App() {
   }
 
   function selectMonth(date: Date) {
-    setMonth(new Date(date.getFullYear(), date.getMonth(), 1))
+    selectDate(date > today ? today : date)
   }
 
   function editSettings(change: (options: Settings) => Settings) {
@@ -228,8 +229,9 @@ export default function App() {
   async function saveEntry(entry: Entry, emotions: Emotion[] = []) {
     let wasMerged = false
     const saved = await mutate((current) => {
-      const entries = mergeEntries([...current.entries, entry])
-      wasMerged = entries.length <= current.entries.length
+      const others = current.entries.filter(item => item.id !== entry.id)
+      const entries = mergeEntries([...others, entry])
+      wasMerged = entries.length <= others.length
       const known = new Set(current.emotions.map(({ id }) => id))
       const addedEmotions = emotions.filter((emotion) => !known.has(emotion.id))
       return {
@@ -239,6 +241,7 @@ export default function App() {
       }
     })
     if (saved) {
+      location.hash = 'journal'
       selectDate(parseDay(entry.day))
       setStatus(wasMerged ? t.status.merged : t.status.saved)
     }
@@ -250,7 +253,7 @@ export default function App() {
       ...current,
       entries: current.entries.filter((entry) => entry.id !== id),
     }))
-    if (deleted) setStatus(t.status.deleted)
+    if (deleted) { setDeleted(journal?.entries.find(e => e.id === id)); setStatus(t.status.deleted) }
     return deleted
   }
 
@@ -270,6 +273,25 @@ export default function App() {
   const journalDate = visibleDate.toLocaleDateString(locale, { weekday: 'long', month: 'long', day: 'numeric' })
   const journalDateShort = visibleDate.toLocaleDateString(locale, { weekday: 'short', month: 'short', day: 'numeric' })
 
+  const it = language === 'it'
+  const log = (entry?: Entry) => setDraft({ day: entry?.day ?? visibleDay, id: (draft?.id ?? 0) + 1, open: true, entry })
+  async function restore(file: File) {
+    try {
+      const data = parseBackup(await file.text())
+      if (confirm(it ? 'Sostituire il diario con il backup?' : 'Replace journal with this backup?') && await mutate(() => ({ ...data, entries: mergeEntries(data.entries) }))) {
+        selectDate(today); setStatus(it ? 'Diario ripristinato' : 'Journal restored')
+      }
+    } catch { setStatus(it ? 'Backup non valido' : 'Invalid backup') }
+  }
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (!journal || draft?.open || document.querySelector('[role=dialog],[role=alertdialog]') || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement)?.closest('input,textarea,select')) return
+      if (e.key === 'n') log()
+      if (e.key === 't') { selectDate(today); location.hash = 'journal' }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  })
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -308,8 +330,9 @@ export default function App() {
               <Button ref={logButton} className="log-button" disabled={!journal || readError}
                 onPointerEnter={() => void loadComposer()}
                 onPointerDown={() => void loadComposer()}
-                onClick={() => setDraft({ day: visibleDay, id: (draft?.id ?? 0) + 1, open: true })}>
-                <Plus /> {t.hero.logMood}
+                onClick={() => log()}>
+                <span className="mobile-log"><PenLine />{t.journal.log}</span>
+                <span className="desktop-log"><Plus /> {visibleDay === todayKey ? (it ? 'Registra per oggi' : 'Log today') : (it ? 'Registra · ' : 'Log · ') + journalDateShort}</span>
               </Button>
             </div>
           </section>
@@ -319,21 +342,21 @@ export default function App() {
         ) : journal ? (
           <>
             <Activity mode={page === 'journal' ? 'visible' : 'hidden'}>
-              <JournalView day={visibleDay} month={month} onDay={selectDate} onMonth={selectMonth} onDelete={deleteEntry}
-                onLog={() => setDraft({ day: visibleDay, id: (draft?.id ?? 0) + 1, open: true })}
+              <JournalView onEdit={log} day={visibleDay} month={month} onDay={selectDate} onMonth={selectMonth} onDelete={deleteEntry}
+                onLog={() => log()}
                 days={days} settings={journal.settings} today={today} language={language} />
             </Activity>
             {(warmPanels || page === 'insights') && (
               <Activity mode={page === 'insights' ? 'visible' : 'hidden'}>
                 <Suspense fallback={<InsightsSkeleton label={t.status.loading} />}>
-                  <Insights journal={journal} today={today} language={language} onEmotionColor={setInsightColor} />
+                  <Insights journal={journal} today={today} language={language} onDay={date => { selectDate(date); location.hash = 'journal' }} />
                 </Suspense>
               </Activity>
             )}
             {(warmPanels || page === 'settings') && (
               <Activity mode={page === 'settings' ? 'visible' : 'hidden'}>
                 <Suspense fallback={<SettingsSkeleton label={t.status.loading} />}>
-                  <SettingsView settings={journal.settings} onChange={editSettings} onWipe={wipeJournal} language={language} />
+                  <SettingsView restore={restore} settings={journal.settings} onChange={editSettings} onWipe={wipeJournal} language={language} />
                 </Suspense>
               </Activity>
             )}
@@ -349,11 +372,13 @@ export default function App() {
       <PageScrollHint active={!draft?.open} watchKey={`${page}-${day}-${journal?.entries.length ?? 0}`} label={t.status.scrollDown} />
       {draft && journal && (
         <Suspense fallback={null}>
-          <Composer key={draft.id} day={draft.day} open={draft.open} savedEmotions={journal.emotions} onSave={saveEntry}
+          <Composer entry={draft.entry} key={draft.id} day={draft.day} open={draft.open} savedEmotions={journal.emotions} onSave={saveEntry}
             onOpenChange={(open) => setDraft({ ...draft, open })} onCloseFocus={() => logButton.current?.focus()} language={language} />
         </Suspense>
       )}
-      {status && <div className="app-status" role="status">{status}</div>}
+
+      {status && <div className="app-status" role="status">{status}
+        {status === t.status.deleted && deleted && <button className="underline ml-3" onClick={() => void saveEntry(deleted)}>{it ? 'Annulla' : 'Undo'}</button>}</div>}
       {reminder && (
         <div className="reminder-toast" role="status">
           <Bell size={18} /> <p>{reminder}</p>

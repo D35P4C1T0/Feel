@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { BarChart3, Grid3X3 } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
@@ -12,14 +12,14 @@ import { coreEmotions, complexEmotions, emotionStyle, neutralEmotion } from '@/l
 import type { Emotion } from '@/lib/emotions'
 import { emotionLabel, getMessages, localeOf } from '@/lib/i18n'
 import type { Language } from '@/lib/i18n'
-import { dateKey, groupEntries, parseDay, periods, trend, yearDays } from '@/lib/journal'
+import { dateKey, shiftDays, groupEntries, parseDay, periods, trend, yearDays } from '@/lib/journal'
 import type { Grade, Journal, Period } from '@/lib/journal'
 
-export default function Insights({ journal, today, language, onEmotionColor }: {
+export default function Insights({ journal, today, language, onDay }: {
   journal: Journal
   today: Date
   language: Language
-  onEmotionColor?: (color: string | null) => void
+  onDay: (date: Date) => void
 }) {
   const t = getMessages(language).insights
   const scrollDownLabel = getMessages(language).status.scrollDown
@@ -40,10 +40,15 @@ export default function Insights({ journal, today, language, onEmotionColor }: {
     return byId
   }, [journal])
   const selected = catalog.get(emotionId)
-  const selectedColor = selected?.color ?? null
-  useEffect(() => {
-    onEmotionColor?.(selectedColor)
-  }, [onEmotionColor, selectedColor])
+  const it = language === 'it'
+  const [whole, setWhole] = useState(() => innerWidth > 720)
+  const [month, setMonth] = useState(today.getMonth())
+  const start = dateKey(shiftDays(today, -6))
+  const end = dateKey(today)
+  const recent = journal.entries.filter(entry => entry.day >= start && entry.day <= end)
+  const counts = new Map<string, number>()
+  for (const entry of recent) for (const g of entry.grades) counts.set(g.id, (counts.get(g.id) ?? 0) + 1)
+  const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3)
   const progression = useMemo(
     () => trend(journal.entries, period, emotionId, today, journal.settings.weekStartsOn, locale),
     [journal.entries, period, emotionId, today, journal.settings.weekStartsOn, locale],
@@ -87,11 +92,17 @@ export default function Insights({ journal, today, language, onEmotionColor }: {
           </NativeSelect>
         </div>
       </div>
+      <section className="summary">
+        <strong>{it ? 'Ultimi 7 giorni' : 'Last 7 days'} · {recent.length} {it ? 'voci' : 'entries'}</strong>
+        {top.map(([id, n]) => <button key={id} onClick={() => setEmotionId(emotionId === id ? '' : id)} aria-pressed={emotionId === id} style={emotionStyle(catalog.get(id)!.color)}>{emotionLabel(catalog.get(id)!, language)} <b>×{n}</b></button>)}
+        {!recent.length && <a href="#journal">{it ? 'Aggiungi una voce' : 'Log a mood'}</a>}
+      </section>
       <Card className="panel insight-panel">
         <div className="insight-panel-head">
           <div>
             <p className="panel-kicker"><BarChart3 /> {t.trends}</p>
-            <h2>{t.averageIntensity}</h2>
+            <h2>{selected ? emotionLabel(selected, language) + ' · ' : ''}{t.averageIntensity}</h2>
+            <small>{it ? 'Ogni voce ha lo stesso peso.' : 'Each entry has equal weight.'}</small>
           </div>
           <div role="group" aria-label={t.timeRangeAria} className="period-control">
             {periods.map(({ id }) => (
@@ -120,19 +131,31 @@ export default function Insights({ journal, today, language, onEmotionColor }: {
         <div className="insight-panel-head">
           <div>
             <p className="panel-kicker"><Grid3X3 /> {t.moodMosaic}</p>
-            <h2>{t.yearInColor}</h2>
+            <h2>{whole ? t.yearInColor : monthLabel.format(new Date(year, month, 1)) + ' ' + year}</h2>
           </div>
           <NativeSelect aria-label={t.mosaicYearAria} value={year} onChange={(event) => { setYear(Number(event.target.value)); setInspected('') }}>
             {years.map((value) => <NativeSelectOption key={value}>{value}</NativeSelectOption>)}
           </NativeSelect>
         </div>
+        <div className="map-tools">
+          {!whole && <NativeSelect aria-label={it ? 'Mese' : 'Month'} value={month} onChange={e => { setMonth(+e.target.value); setInspected('') }}>{Array.from({ length: 12 }, (_, i) => <NativeSelectOption key={i} value={i}>{new Date(year, i, 1).toLocaleDateString(locale, { month: 'long' })}</NativeSelectOption>)}</NativeSelect>}
+          <Button variant="outline" onClick={() => { setWhole(!whole); setInspected('') }}>{whole ? (it ? 'Mostra mese' : 'Show month') : (it ? 'Mostra anno' : 'Show year')}</Button>
+        </div>
         <div className="scroll-hint-wrap">
-          <div ref={mosaicScrollRef} className="mosaic-scroll" role="region" tabIndex={0} aria-label={t.mosaicRegionAria(year)}>
+          <div ref={mosaicScrollRef} className={'mosaic-scroll ' + (whole ? '' : 'month-map')} role="region" tabIndex={0} aria-label={t.mosaicRegionAria(year)}>
             <div className="mosaic-layout">
-              {cells.filter(({ date }) => date.getDate() === 1).map(({ key, week, date }) => (
+              {whole && cells.filter(({ date }) => date.getDate() === 1).map(({ key, week, date }) => (
                 <span aria-hidden className="mosaic-month" key={key} style={{ '--week': week } as CSSProperties}>{monthLabel.format(date)}</span>
               ))}
-              {cells.map(({ key, formattedDate, day, week, strongest }) => {
+              {cells.filter(c => whole || c.date.getMonth() === month).map(({ key, formattedDate, day, week, strongest, date }) => {
+                if (!whole) {
+                  const background = strongest
+                    ? `color-mix(in srgb, ${strongest.color} ${20 + strongest.value * 5}%, var(--card))`
+                    : undefined
+                  return <button key={key} className="month-day" style={{ gridColumn: day + 1, background }}
+                    disabled={date > today} aria-label={formattedDate + (strongest ? ' ' + emotionLabel(strongest, language) : '')}
+                    onClick={() => onDay(date)}>{date.getDate()}</button>
+                }
                 const slot = { '--day': day, '--week': week } as CSSProperties
                 if (!strongest) return <span aria-hidden className="mosaic-tile" key={key} style={slot} title={formattedDate} />
                 const label = `${formattedDate}: ${emotionLabel(strongest, language)} ${strongest.value}/10`
@@ -145,7 +168,7 @@ export default function Insights({ journal, today, language, onEmotionColor }: {
           <ScrollHint targetRef={mosaicScrollRef} watchKey={`${year}-${emotionId}`} label={scrollDownLabel} />
         </div>
         <div className="mosaic-footer">
-          <p aria-live="polite">{checkLabel || t.mosaicHint}</p>
+          <p aria-live="polite">{checkLabel || t.mosaicHint} {checked && <Button variant="link" onClick={() => onDay(checked.date)}>{it ? 'Apri giorno' : 'Open day'}</Button>}</p>
           <span className="mosaic-legend">{t.low} <i /><i /><i /><i /> {t.high}</span>
         </div>
       </Card>

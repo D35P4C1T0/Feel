@@ -11,7 +11,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { complexEmotions, constellationEmotions, emotionStyle, emotionValue, entryModes, neutralEmotion, wheelEmotions } from '@/lib/emotions'
+import { coreEmotions, complexEmotions, constellationEmotions, emotionStyle, emotionValue, entryModes, neutralEmotion, wheelEmotions } from '@/lib/emotions'
 import type { Emotion } from '@/lib/emotions'
 import { emotionLabel, getMessages } from '@/lib/i18n'
 import type { Language } from '@/lib/i18n'
@@ -55,6 +55,10 @@ function blendHexColors(grades: Grade[]) {
   return `rgb(${Math.round(r / total)} ${Math.round(g / total)} ${Math.round(b / total)})`
 }
 
+function svgPoint(event: PointerEvent<SVGSVGElement>) {
+  return new DOMPoint(event.clientX, event.clientY).matrixTransform(event.currentTarget.getScreenCTM()!.inverse())
+}
+
 function WheelPicker({ point, onPoint, language }: {
   point: Point | null
   onPoint: (point: Point) => void
@@ -71,9 +75,7 @@ function WheelPicker({ point, onPoint, language }: {
   const py = wheelCy + y * wheelRadius
 
   function updateFromEvent(event: PointerEvent<SVGSVGElement>) {
-    const rect = svgRef.current!.getBoundingClientRect()
-    const sx = ((event.clientX - rect.left) / rect.width) * 360
-    const sy = ((event.clientY - rect.top) / rect.height) * 228
+    const { x: sx, y: sy } = svgPoint(event)
     let dx = (sx - wheelCx) / wheelRadius
     let dy = (sy - wheelCy) / wheelRadius
     const len = Math.hypot(dx, dy)
@@ -228,11 +230,7 @@ function ConstellationPicker({ state, onChange, language }: {
   })
 
   function svgCoords(event: PointerEvent<SVGSVGElement>) {
-    const rect = svgRef.current!.getBoundingClientRect()
-    return {
-      x: ((event.clientX - rect.left) / rect.width) * 360,
-      y: ((event.clientY - rect.top) / rect.height) * 228,
-    }
+    return svgPoint(event)
   }
 
   function projectToSpoke(id: string, x: number, y: number, allowRemove: boolean) {
@@ -462,7 +460,8 @@ function Intensity({ emotion, value, onValue, fieldsetRef, language }: {
   )
 }
 
-export default function Composer({ day, open, onOpenChange, onCloseFocus, savedEmotions, onSave, language }: {
+export default function Composer({ entry, day, open, onOpenChange, onCloseFocus, savedEmotions, onSave, language }: {
+  entry?: Entry
   day: string
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -473,10 +472,19 @@ export default function Composer({ day, open, onOpenChange, onCloseFocus, savedE
 }) {
   const t = getMessages(language).composer
   const scrollDownLabel = getMessages(language).status.scrollDown
-  const [mode, setMode] = useState<Mode>('wheel')
-  const [point, setPoint] = useState<Point | null>(null)
+  const original = entry
+  const it = language === 'it'
+  const [query, setQuery] = useState('')
+  const [dateOpen, setDateOpen] = useState(false)
+  const options = [...savedEmotions, ...coreEmotions, ...complexEmotions].filter(item =>
+    emotionLabel(item, language).toLowerCase().includes(query.trim().toLowerCase()))
+  // A merged entry may retain a wheel point that describes only some of its grades.
+  const wheel = entry?.point && JSON.stringify(wheelGrades(entry.point)) === JSON.stringify(entry.grades)
+  const neutral = entry?.grades[0]?.id === 'neutral'
+  const [mode, setMode] = useState<Mode>(wheel || neutral ? 'wheel' : 'complex')
+  const [point, setPoint] = useState<Point | null>(neutral ? center : entry?.point ?? null)
   const [constellation, setConstellation] = useState<ConstellationState>(emptyConstellation)
-  const [complexGrades, setComplexGrades] = useState<ComplexSelection[]>([])
+  const [complexGrades, setComplexGrades] = useState<ComplexSelection[]>(neutral ? [] : entry?.grades ?? [])
   const [activeComplexId, setActiveComplexId] = useState<string | null>(null)
   const complexIntensity = useRef<HTMLFieldSetElement>(null)
   const complexScrollRef = useRef<HTMLDivElement>(null)
@@ -486,12 +494,12 @@ export default function Composer({ day, open, onOpenChange, onCloseFocus, savedE
   const [personalColor, setPersonalColor] = useState('#9671a9')
   const [personalValue, setPersonalValue] = useState(0)
   const [reuse, setReuse] = useState(false)
-  const [notesOpen, setNotesOpen] = useState(false)
+  const [notesOpen, setNotesOpen] = useState(Boolean(entry?.note))
   const notesInput = useRef<HTMLTextAreaElement>(null)
-  const [notes, setNotes] = useState('')
+  const [notes, setNotes] = useState(entry?.note ?? '')
   const [todayKey] = useState(() => dateKey(new Date()))
   const [entryDay, setEntryDay] = useState(day)
-  const [time, setTime] = useState(() => localTime(new Date()))
+  const [time, setTime] = useState(() => entry?.time ?? localTime(new Date()))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(false)
 
@@ -527,6 +535,7 @@ export default function Composer({ day, open, onOpenChange, onCloseFocus, savedE
       if (activeComplexId === emotion.id) setActiveComplexId(next.at(-1)?.id ?? null)
       return
     }
+    setQuery('')
     setComplexGrades([...complexGrades, grade(emotion, 0)])
     setActiveComplexId(emotion.id)
     requestAnimationFrame(() => complexIntensity.current?.focus())
@@ -581,7 +590,7 @@ export default function Composer({ day, open, onOpenChange, onCloseFocus, savedE
         keptGrades = [...byId.values()].sort((a, b) => b.value - a.value)
       }
       const entry: Entry = {
-        id: createId(),
+        id: original?.id ?? createId(),
         day: entryDay,
         time: time || localTime(new Date()),
         grades: keptGrades,
@@ -597,8 +606,16 @@ export default function Composer({ day, open, onOpenChange, onCloseFocus, savedE
     }
   }
 
+  const initialTime = useRef(time)
+  function changeOpen(next: boolean) {
+    if (saving) return
+    const dirty = notes !== (original?.note ?? '') || entryDay !== day || time !== initialTime.current ||
+      personalName || JSON.stringify(grades) !== JSON.stringify(original?.grades ?? [])
+    if (next || !dirty || confirm(it ? 'Scartare le modifiche?' : 'Discard changes?')) onOpenChange(next)
+  }
+
   return (
-    <Drawer open={open} onOpenChange={(next) => { if (!saving) onOpenChange(next) }} autoFocus>
+    <Drawer open={open} onOpenChange={changeOpen} autoFocus>
       <DrawerContent className="composer" data-notes={notesOpen}
         onOpenAutoFocus={(event) => { event.preventDefault(); closeButton.current?.focus() }}
         onCloseAutoFocus={(event) => { event.preventDefault(); onCloseFocus() }}>
@@ -606,12 +623,13 @@ export default function Composer({ day, open, onOpenChange, onCloseFocus, savedE
           setNotesOpen(next)
           if (next) requestAnimationFrame(() => notesInput.current?.focus())
         }} asChild>
-          <form className="composer-form" onSubmit={submit}>
+          <form className="composer-form" onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.currentTarget.requestSubmit() } }} onSubmit={submit}>
             <DrawerHeader className="composer-header">
-              <DrawerTitle>{isToday ? t.titleToday : t.titlePast}</DrawerTitle>
+              <DrawerTitle>{original ? (it ? 'Modifica voce' : 'Edit entry') : isToday ? t.titleToday : t.titlePast}</DrawerTitle>
               <DrawerClose asChild><Button ref={closeButton} variant="ghost" size="icon-lg" aria-label={t.closeAria} disabled={saving}><X /></Button></DrawerClose>
               <DrawerDescription className="sr-only">{t.description}</DrawerDescription>
-              <div className="datetime-fields" data-vaul-no-drag="">
+              <button type="button" className="date-summary" aria-expanded={dateOpen} onClick={() => setDateOpen(!dateOpen)}><CalendarDays size={16} />{isToday ? (it ? 'Oggi' : 'Today') : entryDay} · {time}</button>
+              {dateOpen && <div className="datetime-fields" data-vaul-no-drag="">
                 <div className="date-field">
                   <Label htmlFor="entry-day"><CalendarDays size={15} aria-hidden /><span className="sr-only">{t.dateLabel}</span></Label>
                   <Input id="entry-day" type="date" max={todayKey} value={entryDay}
@@ -622,17 +640,20 @@ export default function Composer({ day, open, onOpenChange, onCloseFocus, savedE
                   <Input id="entry-time" type="time" value={time} onChange={(event) => setTime(event.target.value)} />
                 </div>
               </div>
+              }
             </DrawerHeader>
             <div className="composer-body" data-vaul-no-drag="">
               <Tabs value={mode} onValueChange={(value) => setMode(value as Mode)}>
                 <TabsList className="composer-tabs" aria-label={t.modeAria}>
-                  {entryModes.map(({ id, icon: Icon }) => (
+                  {[entryModes[2], entryModes[0], entryModes[1]].map(({ id, icon: Icon }) => (
                     <TabsTrigger key={id} value={id}><Icon />{t.modes[id]}</TabsTrigger>
                   ))}
                 </TabsList>
                 <TabsContent value="wheel"><WheelPicker point={point} onPoint={setPoint} language={language} /></TabsContent>
                 <TabsContent value="custom"><ConstellationPicker state={constellation} onChange={setConstellation} language={language} /></TabsContent>
                 <TabsContent value="complex" ref={complexScrollRef} className="composer-complex-scroll">
+                  {!personal && <Input type="search" aria-label={it ? 'Cerca un’emozione' : 'Search emotions'}
+                    placeholder={it ? 'Cerca un’emozione' : 'Search emotions'} value={query} onChange={event => setQuery(event.target.value)} />}
                   <Button type="button" variant="outline" className="personal-toggle" aria-pressed={personal} onClick={() => setPersonal(!personal)}>
                     {personal ? <ArrowLeft /> : <Plus />} {personal ? t.backToList : t.nameYourOwn}
                   </Button>
@@ -686,7 +707,7 @@ export default function Composer({ day, open, onOpenChange, onCloseFocus, savedE
                         <Intensity emotion={activeComplex} value={activeComplex.value} fieldsetRef={complexIntensity}
                           onValue={(value) => rateComplexEmotion(activeComplex.id, value)} language={language} />
                       )}
-                      <EmotionChoices options={[...savedEmotions, ...complexEmotions]} selectedValues={selectedComplexValues}
+                      <EmotionChoices options={options} selectedValues={selectedComplexValues}
                         language={language} onSelect={toggleComplexEmotion} />
                     </>
                   )}

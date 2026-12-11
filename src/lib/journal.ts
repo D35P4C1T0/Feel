@@ -261,11 +261,10 @@ export function trend(entries: Entry[], period: Period, emotionId: string, now: 
   for (const entry of entries) {
     const bucket = buckets.get(entry.day.slice(0, months ? 7 : 10))
     if (!bucket) continue
-    for (const { id, value } of entry.grades) {
-      if (emotionId && id !== emotionId) continue
-      bucket.sum += value
-      bucket.count += 1
-    }
+    const values = entry.grades.filter(g => !emotionId || g.id === emotionId)
+    if (!values.length) continue
+    bucket.sum += values.reduce((sum, g) => sum + g.value, 0) / values.length
+    bucket.count++
   }
 
   return [...buckets].map(([day, { label, sum, count }]) => ({

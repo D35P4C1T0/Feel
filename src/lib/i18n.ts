@@ -126,8 +126,8 @@ export const messages = {
       modeAria: 'Mood entry method',
       modes: {
         wheel: 'Wheel',
-        custom: 'Custom',
-        complex: 'Complex',
+        custom: 'Mix',
+        complex: 'List',
       },
       wheelAria: 'Mood wheel. Drag or use arrow keys to pick an emotion and intensity. Center is neutral.',
       wheelHint: 'Tap or drag inside the wheel.',
@@ -291,8 +291,8 @@ export const messages = {
       modeAria: 'Metodo di inserimento umore',
       modes: {
         wheel: 'Ruota',
-        custom: 'Costellazione',
-        complex: 'Complesse',
+        custom: 'Misto',
+        complex: 'Elenco',
       },
       wheelAria: 'Ruota delle emozioni. Trascina o usa le frecce per scegliere un’emozione e la sua intensità. Il centro è neutro.',
       wheelHint: 'Tocca o trascina nella ruota.',

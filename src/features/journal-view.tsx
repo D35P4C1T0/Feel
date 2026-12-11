@@ -1,6 +1,6 @@
 import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, CSSProperties, PointerEvent } from 'react'
-import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Clock3, NotebookPen, Plus, Trash2 } from 'lucide-react'
+import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Clock3, NotebookPen, Pencil, Plus, Trash2 } from 'lucide-react'
 import type { MonthCaptionProps, MonthGridProps } from 'react-day-picker'
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
@@ -10,7 +10,7 @@ import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empt
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { dateKey, displayTime, monthGridWeeks, parseDay, peakGrade, pickerYears, shiftMonths, swipeMonthDirection } from '@/lib/journal'
+import { dateKey, displayTime, monthGridWeeks, parseDay, peakGrade, pickerYears, shiftDays, shiftMonths, swipeMonthDirection } from '@/lib/journal'
 import type { Entry, Settings } from '@/lib/journal'
 import { EmotionIcon } from '@/components/emotion-icon'
 import { emotionStyle } from '@/lib/emotions'
@@ -26,6 +26,7 @@ type CalendarContextValue = {
   weekStartsOn: Settings['weekStartsOn']
   onDay: (date: Date) => void
   onMonth: (date: Date) => void
+  onSwipe: (date: Date) => void
   pickerOpen: boolean
   setPickerOpen: (open: boolean) => void
 }
@@ -39,6 +40,7 @@ const CalendarContext = createContext<CalendarContextValue>({
   weekStartsOn: 1,
   onDay: () => {},
   onMonth: () => {},
+  onSwipe: () => { },
   pickerOpen: false,
   setPickerOpen: () => {},
 })
@@ -48,11 +50,15 @@ function MoodDayButton({ day, children, ...props }: ComponentProps<typeof Calend
   const t = getMessages(language).journal
   const entries = days.get(dateKey(day.date)) ?? []
   const strongest = entries.length ? entries.map(peakGrade).reduce((best, next) => next.value > best.value ? next : best) : null
+  const colors = new Map(entries.flatMap(entry => entry.grades)
+    .sort((a, b) => b.value - a.value).map(item => [item.id, item.color]))
   const label = props['aria-label']
   return (
-    <CalendarDayButton {...props} day={day} aria-label={strongest ? `${label}, ${t.checkInCount(entries.length)}` : label}>
+    <CalendarDayButton {...props} day={day} aria-label={strongest ? `${label}, ${t.checkInCount(entries.length)}, ${emotionLabel(strongest, language)}` : label}>
       <span className="day-number">{children}</span>
-      {strongest && <span className="day-dot" style={emotionStyle(strongest.color)} aria-hidden />}
+      <span className="dots" aria-hidden>
+        {[...colors].slice(0, 3).map(([id, color]) => <span key={id} className="day-dot" style={emotionStyle(color)} />)}
+      </span>
     </CalendarDayButton>
   )
 }
@@ -109,7 +115,7 @@ function MonthCaptionPicker({ calendarMonth, displayIndex, className, ...props }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
     const parsed = parseDay(value)
     const year = parsed.getFullYear()
-    if (year < 1900 || year > 2100 || dateKey(parsed) !== value) return false
+    if (parsed > today || year < 1900 || year > 2100 || dateKey(parsed) !== value) return false
     onDay(parsed)
     setPickerYear(year)
     return true
@@ -170,6 +176,7 @@ function MonthCaptionPicker({ calendarMonth, displayIndex, className, ...props }
                 <Button
                   key={index}
                   type="button"
+                  disabled={new Date(pickerYear, index, 1) > today}
                   variant={isSelected ? 'default' : 'ghost'}
                   className="month-picker-cell"
                   data-current={isCurrent || undefined}
@@ -283,7 +290,7 @@ const GhostMonthGrid = memo(function GhostMonthGrid({
 })
 
 function SwipeableMonthGrid({ className, ...tableProps }: MonthGridProps) {
-  const { days, language, day, month, today, weekStartsOn, onMonth, pickerOpen } = useContext(CalendarContext)
+  const { days, language, day, month, today, weekStartsOn, onSwipe, pickerOpen } = useContext(CalendarContext)
   const locale = localeOf(language)
   const viewportRef = useRef<HTMLDivElement>(null)
   const trackRef = useRef<HTMLDivElement>(null)
@@ -405,7 +412,7 @@ function SwipeableMonthGrid({ className, ...tableProps }: MonthGridProps) {
     if (direction !== 0) {
       if (reducedMotion || typeof track.animate !== 'function') {
         track.style.transform = ''
-        onMonth(shiftMonths(month, direction))
+        onSwipe(shiftMonths(month, direction))
         return
       }
       const targetX = -direction * swipe.stride
@@ -421,7 +428,10 @@ function SwipeableMonthGrid({ className, ...tableProps }: MonthGridProps) {
       activeAnimRef.current = anim
       anim.onfinish = () => {
         if (activeAnimRef.current !== anim) return
-        onMonth(shiftMonths(month, direction))
+        activeAnimRef.current = null
+        anim.cancel()
+        track.style.transform = ''
+        onSwipe(shiftMonths(month, direction))
       }
       return
     }
@@ -523,11 +533,12 @@ function EntryNote({ note, language }: { note: string; language: Language }) {
   )
 }
 
-export function JournalView({ day, month, onDay, onMonth, onDelete, onLog, days, settings, today, language }: {
+export function JournalView({ onEdit, day, month, onDay, onMonth, onDelete, onLog, days, settings, today, language }: {
   day: string
   month: Date
   onDay: (date: Date) => void
   onMonth: (date: Date) => void
+  onEdit: (entry: Entry) => void
   onDelete: (id: string) => Promise<boolean>
   onLog: () => void
   days: Map<string, Entry[]>
@@ -537,13 +548,20 @@ export function JournalView({ day, month, onDay, onMonth, onDelete, onLog, days,
 }) {
   const t = getMessages(language).journal
   const locale = localeOf(language)
+  const [week, setWeek] = useState(() => localStorage.getItem('feel-week') !== 'false')
+  function navigateMonth(next: Date) {
+    if (week && matchMedia('(max-width:720px)').matches) {
+      const proposed = shiftDays(parseDay(day), next < new Date(month.getFullYear(), month.getMonth(), 1) ? -7 : 7)
+      onDay(proposed > today ? today : proposed)
+    } else onMonth(next)
+  }
   const [deleteTarget, setDeleteTarget] = useState<Entry | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const deleteTrigger = useRef<HTMLButtonElement>(null)
   const dayHeading = useRef<HTMLHeadingElement>(null)
-  const entries = [...(days.get(day) ?? [])].sort((a, b) => a.time.localeCompare(b.time))
+  const entries = [...(days.get(day) ?? [])].sort((a, b) => b.time.localeCompare(a.time))
   const date = parseDay(day)
   const isToday = day === dateKey(today)
   const layout = settings.layout.filter(({ visible }) => visible)
@@ -564,18 +582,20 @@ export function JournalView({ day, month, onDay, onMonth, onDelete, onLog, days,
   return (
     <div className={`journal-grid ${layout.length === 1 ? 'journal-grid-single' : ''}`}>
       {layout.map(({ id }) => id === 'calendar' ? (
-        <Card key={id} className="panel calendar-panel">
-          <CalendarContext.Provider value={{ days, language, day, month, today, weekStartsOn: settings.weekStartsOn, onDay, onMonth, pickerOpen, setPickerOpen }}>
+        <Card key={id} className={'panel calendar-panel ' + (week ? 'compact' : '')}>
+          <CalendarContext.Provider value={{ days, language, day, month, today, weekStartsOn: settings.weekStartsOn, onDay, onMonth, onSwipe: navigateMonth, pickerOpen, setPickerOpen }}>
             <Calendar
               className="journal-calendar"
               mode="single"
               required
               selected={date}
               month={month}
-              onMonthChange={onMonth}
+              onMonthChange={navigateMonth}
               onSelect={onDay}
               weekStartsOn={settings.weekStartsOn}
               today={today}
+              disabled={{ after: today }}
+              endMonth={week && matchMedia('(max-width:720px)').matches && day < dateKey(today) ? shiftMonths(today, 1) : today}
               fixedWeeks
               formatters={{
                 formatCaption: (value) => {
@@ -589,6 +609,7 @@ export function JournalView({ day, month, onDay, onMonth, onDelete, onLog, days,
           </CalendarContext.Provider>
           <div className="calendar-footer">
             <Button variant="ghost" className="today-button" onClick={() => { onMonth(today); onDay(today) }}>{t.today}</Button>
+            <button className="week-toggle" aria-expanded={!week} onClick={() => { localStorage.setItem('feel-week', String(!week)); setWeek(!week) }}>{language === 'it' ? (week ? 'Mostra mese' : 'Mostra settimana') : (week ? 'Show month' : 'Show week')}<ChevronDown size={16} /></button>
             <span>{t.daysLogged(monthEntries)}</span>
           </div>
         </Card>
@@ -603,9 +624,15 @@ export function JournalView({ day, month, onDay, onMonth, onDelete, onLog, days,
           {entries.length ? (
             <ol key={day} className="entry-list">
               {entries.map((entry, index) => (
-                <li key={entry.id} style={{ '--stagger': Math.min(index, 5) } as CSSProperties}>
+                <li className="edit-content" onClick={event => {
+                  if (!(event.target as Element).closest('button')) onEdit(entry)
+                }} key={entry.id} style={{ '--stagger': Math.min(index, 5) } as CSSProperties}>
                   <div className="entry-head">
                     <div className="entry-time"><Clock3 size={14} /> <time dateTime={`${day}T${entry.time}`}>{displayTime(entry.time, locale)}</time></div>
+                    <Button variant="ghost" size="icon-sm" className="ml-auto"
+                      aria-label={(language === 'it' ? 'Modifica ' : 'Edit ') + entry.time} onClick={() => onEdit(entry)}>
+                      <Pencil />
+                    </Button>
                     <Button variant="ghost" size="icon-sm" className="entry-delete" aria-haspopup="dialog"
                       aria-label={t.deleteAria(displayTime(entry.time, locale))} onClick={(event) => {
                         deleteTrigger.current = event.currentTarget
