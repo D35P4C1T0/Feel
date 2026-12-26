@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test"
+    "test": "node --experimental-strip-types --test",
+    "test:ui": "node --test tests/ui.regression.test.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

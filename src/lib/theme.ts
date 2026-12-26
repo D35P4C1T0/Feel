@@ -1,54 +1,40 @@
 import { argbFromHex, Hct, hexFromArgb, SchemeTonalSpot } from '@material/material-color-utilities'
+import { applyPalette, clearPresetTheme, themeRoles } from './theme-presets'
+import type { ThemePalette } from './theme-presets'
 
-export const themeRoles = [
-  'background',
-  'foreground',
-  'card',
-  'primary',
-  'primary-foreground',
-  'muted',
-  'muted-foreground',
-  'accent',
-  'accent-foreground',
-  'border',
-  'input',
-  'ring',
-  'destructive',
-  'hero-start',
-  'hero-end',
-] as const
+export { themeRoles }
 
-export function clearTheme() {
-  const root = document.documentElement
+const computedCache = new Map<string, ThemePalette>()
+
+export function clearTheme(dark = document.documentElement.classList.contains('dark')) {
   document.getElementById('feel-theme')?.remove()
-  for (const role of themeRoles) root.style.removeProperty(`--${role}`)
-  const background = getComputedStyle(root).getPropertyValue('--background').trim()
-  if (background) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background)
+  clearPresetTheme(dark)
 }
 
 export function applyTheme(seed: string, dark: boolean) {
-  const scheme = new SchemeTonalSpot(Hct.fromInt(argbFromHex(seed)), dark, 0)
-  const roles: Record<typeof themeRoles[number], number> = {
-    background: scheme.neutralPalette.tone(dark ? 6 : 98),
-    foreground: scheme.onSurface,
-    card: dark ? scheme.surfaceContainerLow : scheme.surfaceContainerLowest,
-    primary: scheme.primary,
-    'primary-foreground': scheme.onPrimary,
-    muted: dark ? scheme.surfaceContainerHigh : scheme.surfaceContainer,
-    'muted-foreground': scheme.onSurfaceVariant,
-    accent: scheme.primaryContainer,
-    'accent-foreground': scheme.onPrimaryContainer,
-    border: scheme.neutralVariantPalette.tone(dark ? 27 : 89),
-    input: dark ? scheme.neutralVariantPalette.tone(44) : scheme.outlineVariant,
-    ring: scheme.primary,
-    destructive: scheme.error,
-    'hero-start': scheme.primaryPalette.tone(dark ? 19 : 94),
-    'hero-end': scheme.tertiaryPalette.tone(dark ? 14 : 96),
+  const cacheKey = `${seed.toLowerCase()}|${dark ? '1' : '0'}`
+  let palette = computedCache.get(cacheKey)
+  if (!palette) {
+    const scheme = new SchemeTonalSpot(Hct.fromInt(argbFromHex(seed)), dark, 0)
+    palette = {
+      background: hexFromArgb(scheme.neutralPalette.tone(dark ? 6 : 98)),
+      foreground: hexFromArgb(scheme.onSurface),
+      card: hexFromArgb(dark ? scheme.surfaceContainerLow : scheme.surfaceContainerLowest),
+      primary: hexFromArgb(scheme.primary),
+      'primary-foreground': hexFromArgb(scheme.onPrimary),
+      muted: hexFromArgb(dark ? scheme.surfaceContainerHigh : scheme.surfaceContainer),
+      'muted-foreground': hexFromArgb(scheme.onSurfaceVariant),
+      accent: hexFromArgb(scheme.primaryContainer),
+      'accent-foreground': hexFromArgb(scheme.onPrimaryContainer),
+      border: hexFromArgb(scheme.neutralVariantPalette.tone(dark ? 27 : 89)),
+      input: hexFromArgb(dark ? scheme.neutralVariantPalette.tone(44) : scheme.outlineVariant),
+      ring: hexFromArgb(scheme.primary),
+      destructive: hexFromArgb(scheme.error),
+      'hero-start': hexFromArgb(scheme.primaryPalette.tone(dark ? 19 : 94)),
+      'hero-end': hexFromArgb(scheme.tertiaryPalette.tone(dark ? 14 : 96)),
+    }
+    if (computedCache.size < 32) computedCache.set(cacheKey, palette)
   }
-  const root = document.documentElement
   document.getElementById('feel-theme')?.remove()
-  for (const [key, role] of Object.entries(roles)) {
-    root.style.setProperty(`--${key}`, hexFromArgb(role))
-  }
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', hexFromArgb(roles.background))
+  applyPalette(palette)
 }

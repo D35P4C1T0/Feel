@@ -93,8 +93,15 @@ export function emotionIcon(id: string) {
   return icons.get(id) ?? (id === 'mixed' ? Blend : Shell)
 }
 
-export function emotionStyle(color: string) {
-  return { '--emotion': color } as CSSProperties
+const styleCache = new Map<string, CSSProperties>()
+
+export function emotionStyle(color: string): CSSProperties {
+  let style = styleCache.get(color)
+  if (!style) {
+    style = { '--emotion': color } as CSSProperties
+    if (styleCache.size < 256) styleCache.set(color, style)
+  }
+  return style
 }
 
 export function emotionValue({ id, name, color }: Emotion): Emotion {

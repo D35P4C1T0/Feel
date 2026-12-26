@@ -1,79 +1,88 @@
-import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ComponentProps, CSSProperties, PointerEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react'
 import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Clock3, NotebookPen, Pencil, Plus, Trash2 } from 'lucide-react'
-import type { MonthCaptionProps, MonthGridProps } from 'react-day-picker'
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { Calendar, CalendarDayButton } from '@/components/ui/calendar'
 import { Card } from '@/components/ui/card'
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { dateKey, displayTime, monthGridWeeks, parseDay, peakGrade, pickerYears, shiftDays, shiftMonths, swipeMonthDirection } from '@/lib/journal'
-import type { Entry, Settings } from '@/lib/journal'
+import {
+  cachedDateFormatter,
+  dateKey,
+  displayTime,
+  monthGridWeeks,
+  parseDay,
+  pickerYears,
+  shiftDays,
+  shiftMonths,
+  swipeMonthDirection,
+} from '@/lib/journal'
+import type { DaySummary, Entry, Settings } from '@/lib/journal'
 import { EmotionIcon } from '@/components/emotion-icon'
 import { emotionStyle } from '@/lib/emotions'
 import { emotionLabel, getMessages, localeOf } from '@/lib/i18n'
 import type { Language } from '@/lib/i18n'
 
-type CalendarContextValue = {
+// Shared font-readiness tracker & ResizeObserver for EntryNote (eliminates per-note document.fonts.ready layout flushes!)
+let fontsLoaded = typeof document !== 'undefined' && document.fonts?.status === 'loaded'
+const fontReadyListeners = new Set<() => void>()
+if (typeof document !== 'undefined' && !fontsLoaded && document.fonts?.ready) {
+  void document.fonts.ready.then(() => {
+    fontsLoaded = true
+    for (const cb of fontReadyListeners) cb()
+    fontReadyListeners.clear()
+  })
+}
+
+let sharedNoteObserver: ResizeObserver | null = null
+const noteCallbacks = new WeakMap<Element, () => void>()
+function observeNoteElement(el: Element, cb: () => void) {
+  if (!sharedNoteObserver && typeof ResizeObserver !== 'undefined') {
+    sharedNoteObserver = new ResizeObserver((entries) => {
+      for (let i = 0; i < entries.length; i += 1) {
+        noteCallbacks.get(entries[i].target)?.()
+      }
+    })
+  }
+  noteCallbacks.set(el, cb)
+  sharedNoteObserver?.observe(el)
+  return () => {
+    noteCallbacks.delete(el)
+    sharedNoteObserver?.unobserve(el)
+  }
+}
+
+const MonthCaptionPicker = memo(function MonthCaptionPicker({
+  days,
+  language,
+  day,
+  month,
+  today,
+  onDay,
+  onMonth,
+  pickerOpen,
+  setPickerOpen,
+}: {
   days: Map<string, Entry[]>
   language: Language
   day: string
   month: Date
   today: Date
-  weekStartsOn: Settings['weekStartsOn']
   onDay: (date: Date) => void
   onMonth: (date: Date) => void
-  onSwipe: (date: Date) => void
   pickerOpen: boolean
   setPickerOpen: (open: boolean) => void
-}
-
-const CalendarContext = createContext<CalendarContextValue>({
-  days: new Map(),
-  language: 'it',
-  day: '',
-  month: new Date(),
-  today: new Date(),
-  weekStartsOn: 1,
-  onDay: () => {},
-  onMonth: () => {},
-  onSwipe: () => { },
-  pickerOpen: false,
-  setPickerOpen: () => {},
-})
-
-function MoodDayButton({ day, children, ...props }: ComponentProps<typeof CalendarDayButton>) {
-  const { days, language } = useContext(CalendarContext)
-  const t = getMessages(language).journal
-  const entries = days.get(dateKey(day.date)) ?? []
-  const strongest = entries.length ? entries.map(peakGrade).reduce((best, next) => next.value > best.value ? next : best) : null
-  const colors = new Map(entries.flatMap(entry => entry.grades)
-    .sort((a, b) => b.value - a.value).map(item => [item.id, item.color]))
-  const label = props['aria-label']
-  return (
-    <CalendarDayButton {...props} day={day} aria-label={strongest ? `${label}, ${t.checkInCount(entries.length)}, ${emotionLabel(strongest, language)}` : label}>
-      <span className="day-number">{children}</span>
-      <span className="dots" aria-hidden>
-        {[...colors].slice(0, 3).map(([id, color]) => <span key={id} className="day-dot" style={emotionStyle(color)} />)}
-      </span>
-    </CalendarDayButton>
-  )
-}
-
-function MonthCaptionPicker({ calendarMonth, displayIndex, className, ...props }: MonthCaptionProps) {
-  void displayIndex
-  const { days, language, day, month, today, onDay, onMonth, pickerOpen, setPickerOpen } = useContext(CalendarContext)
+}) {
   const t = getMessages(language).journal
   const locale = localeOf(language)
   const [pickerYear, setPickerYear] = useState(() => month.getFullYear())
   const [dateDraft, setDateDraft] = useState(day)
 
   const monthNames = useMemo(() => {
-    const shortFmt = new Intl.DateTimeFormat(locale, { month: 'short' })
-    const longFmt = new Intl.DateTimeFormat(locale, { month: 'long' })
+    const shortFmt = cachedDateFormatter(locale, 'month-short', { month: 'short' })
+    const longFmt = cachedDateFormatter(locale, 'month-long', { month: 'long' })
     return Array.from({ length: 12 }, (_, index) => {
       const sample = new Date(2024, index, 1)
       const short = shortFmt.format(sample).replace(/\.$/, '')
@@ -87,21 +96,24 @@ function MonthCaptionPicker({ calendarMonth, displayIndex, className, ...props }
   }, [locale])
 
   const years = useMemo(
-    () => pickerYears(pickerYear, today.getFullYear(), days.keys()),
-    [days, pickerYear, today],
+    () => (pickerOpen ? pickerYears(pickerYear, today.getFullYear(), days.keys()) : []),
+    [days, pickerOpen, pickerYear, today],
   )
 
   const loggedMonths = useMemo(() => {
-    const prefix = `${String(pickerYear).padStart(4, '0')}-`
     const set = new Set<number>()
+    if (!pickerOpen) return set
+    const prefix = `${String(pickerYear).padStart(4, '0')}-`
     for (const key of days.keys()) {
-      if (key.startsWith(prefix)) set.add(Number(key.slice(5, 7)) - 1)
+      if (key.startsWith(prefix)) set.add((key.charCodeAt(5) - 48) * 10 + (key.charCodeAt(6) - 48) - 1)
     }
     return set
-  }, [days, pickerYear])
+  }, [days, pickerOpen, pickerYear])
 
-  const rawCaption = calendarMonth.date.toLocaleDateString(locale, { month: 'long', year: 'numeric' })
-  const captionText = rawCaption.charAt(0).toUpperCase() + rawCaption.slice(1)
+  const captionText = useMemo(() => {
+    const raw = cachedDateFormatter(locale, 'month-year', { month: 'long', year: 'numeric' }).format(month)
+    return raw.charAt(0).toUpperCase() + raw.slice(1)
+  }, [locale, month])
 
   function handleOpenChange(open: boolean) {
     if (open) {
@@ -122,7 +134,7 @@ function MonthCaptionPicker({ calendarMonth, displayIndex, className, ...props }
   }
 
   return (
-    <div className={className} {...props}>
+    <div className="rdp-month_caption">
       <span className="sr-only" role="status" aria-live="polite">{captionText}</span>
       <Popover open={pickerOpen} onOpenChange={handleOpenChange}>
         <PopoverTrigger asChild>
@@ -221,14 +233,14 @@ function MonthCaptionPicker({ calendarMonth, displayIndex, className, ...props }
       </Popover>
     </div>
   )
-}
+})
 
 const GhostMonthGrid = memo(function GhostMonthGrid({
   side,
   month,
   weekStartsOn,
   weekdays,
-  days,
+  daySummaries,
   selectedDay,
   todayKey,
 }: {
@@ -236,7 +248,7 @@ const GhostMonthGrid = memo(function GhostMonthGrid({
   month: Date
   weekStartsOn: Settings['weekStartsOn']
   weekdays: string[]
-  days: Map<string, Entry[]>
+  daySummaries: Map<string, DaySummary>
   selectedDay: string
   todayKey: string
 }) {
@@ -244,32 +256,27 @@ const GhostMonthGrid = memo(function GhostMonthGrid({
   const activeMonth = month.getMonth()
 
   return (
-    <table className="rdp-month_grid w-full border-collapse calendar-ghost-grid" data-side={side} aria-hidden="true">
+    <table className="rdp-month_grid calendar-ghost-grid" data-side={side} aria-hidden="true">
       <thead>
-        <tr className="flex rdp-weekdays">
+        <tr className="rdp-weekdays">
           {weekdays.map((label, index) => (
-            <th key={index} className="flex-1 rounded-(--cell-radius) text-[0.8rem] font-normal text-muted-foreground select-none rdp-weekday">
-              {label}
-            </th>
+            <th key={index} className="rdp-weekday">{label}</th>
           ))}
         </tr>
       </thead>
       <tbody className="rdp-weeks">
         {weeks.map((week, weekIndex) => (
-          <tr key={weekIndex} className="mt-2 flex w-full rdp-week">
+          <tr key={weekIndex} className="rdp-week">
             {week.map((cell) => {
               const key = dateKey(cell)
               const outside = cell.getMonth() !== activeMonth
               const isToday = key === todayKey
               const isSelected = key === selectedDay
-              const entries = days.get(key)
-              const strongest = entries?.length
-                ? entries.map(peakGrade).reduce((best, next) => next.value > best.value ? next : best)
-                : null
+              const summary = daySummaries.get(key)
               return (
                 <td
                   key={key}
-                  className={`group/day relative aspect-square h-full w-full rounded-(--cell-radius) p-0 text-center select-none rdp-day${outside ? ' rdp-outside' : ''}${isToday ? ' rdp-today' : ''}`}
+                  className={`rdp-day${outside ? ' rdp-outside' : ''}${isToday ? ' rdp-today' : ''}`}
                 >
                   <div
                     className="calendar-ghost-day"
@@ -277,7 +284,13 @@ const GhostMonthGrid = memo(function GhostMonthGrid({
                     data-selected-single={isSelected || undefined}
                   >
                     <span className="day-number">{cell.getDate()}</span>
-                    {strongest && <span className="day-dot" style={emotionStyle(strongest.color)} />}
+                    {summary?.topColors.length ? (
+                      <span className="dots" aria-hidden>
+                        {summary.topColors.map(([id, color]) => (
+                          <span key={id} className="day-dot" style={emotionStyle(color)} />
+                        ))}
+                      </span>
+                    ) : null}
                   </div>
                 </td>
               )
@@ -289,11 +302,42 @@ const GhostMonthGrid = memo(function GhostMonthGrid({
   )
 })
 
-function SwipeableMonthGrid({ className, ...tableProps }: MonthGridProps) {
-  const { days, language, day, month, today, weekStartsOn, onSwipe, pickerOpen } = useContext(CalendarContext)
+const NativeCalendar = memo(function NativeCalendar({
+  days,
+  daySummaries,
+  language,
+  day,
+  month,
+  today,
+  todayKey,
+  weekStartsOn,
+  onDay,
+  onMonth,
+  onSwipe,
+  endMonth,
+  pickerOpen,
+  setPickerOpen,
+}: {
+  days: Map<string, Entry[]>
+  daySummaries: Map<string, DaySummary>
+  language: Language
+  day: string
+  month: Date
+  today: Date
+  todayKey: string
+  weekStartsOn: Settings['weekStartsOn']
+  onDay: (date: Date) => void
+  onMonth: (date: Date) => void
+  onSwipe: (date: Date) => void
+  endMonth: Date
+  pickerOpen: boolean
+  setPickerOpen: (open: boolean) => void
+}) {
+  const t = getMessages(language).journal
   const locale = localeOf(language)
   const viewportRef = useRef<HTMLDivElement>(null)
   const trackRef = useRef<HTMLDivElement>(null)
+  const [showGhosts, setShowGhosts] = useState(false)
   const swipeRef = useRef<{
     pointerId: number
     startX: number
@@ -310,14 +354,24 @@ function SwipeableMonthGrid({ className, ...tableProps }: MonthGridProps) {
 
   const prevMonth = useMemo(() => shiftMonths(month, -1), [month])
   const nextMonth = useMemo(() => shiftMonths(month, 1), [month])
-  const todayKey = dateKey(today)
+  const weeks = useMemo(() => monthGridWeeks(month, weekStartsOn), [month, weekStartsOn])
+  const activeMonth = month.getMonth()
+
   const weekdays = useMemo(() => {
+    const fmt = cachedDateFormatter(locale, 'weekday-short', { weekday: 'short' })
     const sunday = new Date(2023, 0, 1)
     return Array.from({ length: 7 }, (_, offset) =>
-      new Date(sunday.getFullYear(), sunday.getMonth(), sunday.getDate() + ((weekStartsOn + offset) % 7))
-        .toLocaleDateString(locale, { weekday: 'short' }),
+      fmt.format(new Date(sunday.getFullYear(), sunday.getMonth(), sunday.getDate() + ((weekStartsOn + offset) % 7))),
     )
   }, [locale, weekStartsOn])
+
+  const dayAriaFmt = useMemo(
+    () => cachedDateFormatter(locale, 'day-aria', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }),
+    [locale],
+  )
+
+  const endMonthIndex = endMonth.getFullYear() * 12 + endMonth.getMonth()
+  const canGoNext = monthIndex < endMonthIndex
 
   useLayoutEffect(() => {
     const previous = prevMonthIndexRef.current
@@ -373,13 +427,14 @@ function SwipeableMonthGrid({ className, ...tableProps }: MonthGridProps) {
     const dx = event.clientX - swipe.startX
     const dy = event.clientY - swipe.startY
     if (swipe.axis === 'none') {
-      if (Math.hypot(dx, dy) < 8) return
+      if (dx * dx + dy * dy < 64) return
       if (Math.abs(dy) >= Math.abs(dx)) {
         swipe.axis = 'y'
         return
       }
       swipe.axis = 'x'
       suppressClickRef.current = true
+      setShowGhosts(true)
       if (event.pointerType !== 'touch') {
         try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* ignore */ }
       }
@@ -402,16 +457,21 @@ function SwipeableMonthGrid({ className, ...tableProps }: MonthGridProps) {
     window.setTimeout(() => { suppressClickRef.current = false }, 0)
 
     const track = trackRef.current
-    if (!track) return
+    if (!track) {
+      setShowGhosts(false)
+      return
+    }
     const dx = cancelled ? 0 : Math.max(-swipe.stride, Math.min(swipe.stride, event.clientX - swipe.startX))
     const elapsed = performance.now() - swipe.startTime
     const byDistance = Math.abs(dx) >= swipe.stride * 0.28 ? (dx < 0 ? 1 : -1) : 0
-    const direction = cancelled ? 0 : (swipeMonthDirection(dx, elapsed) || byDistance)
+    const rawDir = cancelled ? 0 : (swipeMonthDirection(dx, elapsed) || byDistance)
+    const direction = rawDir === 1 && !canGoNext ? 0 : rawDir
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
     if (direction !== 0) {
       if (reducedMotion || typeof track.animate !== 'function') {
         track.style.transform = ''
+        setShowGhosts(false)
         onSwipe(shiftMonths(month, direction))
         return
       }
@@ -431,6 +491,7 @@ function SwipeableMonthGrid({ className, ...tableProps }: MonthGridProps) {
         activeAnimRef.current = null
         anim.cancel()
         track.style.transform = ''
+        setShowGhosts(false)
         onSwipe(shiftMonths(month, direction))
       }
       return
@@ -438,6 +499,7 @@ function SwipeableMonthGrid({ className, ...tableProps }: MonthGridProps) {
 
     if (reducedMotion || typeof track.animate !== 'function' || dx === 0) {
       track.style.transform = ''
+      setShowGhosts(false)
       return
     }
     const snapBack = track.animate(
@@ -450,56 +512,163 @@ function SwipeableMonthGrid({ className, ...tableProps }: MonthGridProps) {
     track.style.transform = ''
     snapBack.onfinish = () => {
       if (track.style.transform) track.style.transform = ''
+      setShowGhosts(false)
     }
   }
 
+  function handleDayKeyDown(event: KeyboardEvent<HTMLButtonElement>, cell: Date) {
+    let next: Date
+    if (event.key === 'ArrowLeft') next = shiftDays(cell, -1)
+    else if (event.key === 'ArrowRight') next = shiftDays(cell, 1)
+    else if (event.key === 'ArrowUp') next = shiftDays(cell, -7)
+    else if (event.key === 'ArrowDown') next = shiftDays(cell, 7)
+    else if (event.key === 'PageUp') next = shiftMonths(cell, -1)
+    else if (event.key === 'PageDown') next = shiftMonths(cell, 1)
+    else return
+    event.preventDefault()
+    if (next > today) next = today
+    const targetKey = dateKey(next)
+    onDay(next)
+    requestAnimationFrame(() => {
+      viewportRef.current?.querySelector<HTMLButtonElement>(`button[data-day="${targetKey}"]`)?.focus({ preventScroll: true })
+    })
+  }
+
   return (
-    <div
-      ref={viewportRef}
-      className="calendar-grid-viewport"
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={(event) => finishSwipe(event, false)}
-      onPointerCancel={(event) => finishSwipe(event, true)}
-      onClickCapture={(event) => {
-        if (!suppressClickRef.current) return
-        event.preventDefault()
-        event.stopPropagation()
-        suppressClickRef.current = false
-      }}
-    >
-      <div ref={trackRef} className="calendar-grid-track">
-        <GhostMonthGrid
-          side="prev"
-          month={prevMonth}
-          weekStartsOn={weekStartsOn}
-          weekdays={weekdays}
-          days={days}
-          selectedDay={day}
-          todayKey={todayKey}
-        />
-        <table className={className} {...tableProps} />
-        <GhostMonthGrid
-          side="next"
-          month={nextMonth}
-          weekStartsOn={weekStartsOn}
-          weekdays={weekdays}
-          days={days}
-          selectedDay={day}
-          todayKey={todayKey}
-        />
+    <div data-slot="calendar" className="journal-calendar">
+      <div className="rdp-months">
+        <nav className="rdp-nav">
+          <button
+            type="button"
+            className="rdp-button_previous"
+            aria-label={language === 'it' ? 'Mese precedente' : 'Go to the Previous Month'}
+            onClick={() => onSwipe(prevMonth)}
+          >
+            <ChevronLeft className="size-4" aria-hidden />
+          </button>
+          <button
+            type="button"
+            className="rdp-button_next"
+            aria-label={language === 'it' ? 'Mese successivo' : 'Go to the Next Month'}
+            disabled={!canGoNext}
+            onClick={() => onSwipe(nextMonth)}
+          >
+            <ChevronRight className="size-4" aria-hidden />
+          </button>
+        </nav>
+        <div className="rdp-month">
+          <MonthCaptionPicker
+            days={days}
+            language={language}
+            day={day}
+            month={month}
+            today={today}
+            onDay={onDay}
+            onMonth={onMonth}
+            pickerOpen={pickerOpen}
+            setPickerOpen={setPickerOpen}
+          />
+          <div
+            ref={viewportRef}
+            className="calendar-grid-viewport"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={(event) => finishSwipe(event, false)}
+            onPointerCancel={(event) => finishSwipe(event, true)}
+            onClickCapture={(event) => {
+              if (!suppressClickRef.current) return
+              event.preventDefault()
+              event.stopPropagation()
+              suppressClickRef.current = false
+            }}
+          >
+            <div ref={trackRef} className="calendar-grid-track">
+              {showGhosts && (
+                <GhostMonthGrid
+                  side="prev"
+                  month={prevMonth}
+                  weekStartsOn={weekStartsOn}
+                  weekdays={weekdays}
+                  daySummaries={daySummaries}
+                  selectedDay={day}
+                  todayKey={todayKey}
+                />
+              )}
+              <table className="rdp-month_grid" role="grid">
+                <thead>
+                  <tr className="rdp-weekdays">
+                    {weekdays.map((label, index) => (
+                      <th key={index} scope="col" className="rdp-weekday">{label}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="rdp-weeks">
+                  {weeks.map((week, weekIndex) => (
+                    <tr key={weekIndex} className="rdp-week">
+                      {week.map((cell) => {
+                        const key = dateKey(cell)
+                        const outside = cell.getMonth() !== activeMonth
+                        const isToday = key === todayKey
+                        const isSelected = key === day
+                        const isFuture = key > todayKey
+                        const summary = daySummaries.get(key)
+                        const baseLabel = dayAriaFmt.format(cell)
+                        const ariaLabel = summary?.strongest
+                          ? `${baseLabel}, ${t.checkInCount(summary.count)}, ${emotionLabel(summary.strongest, language)}`
+                          : baseLabel
+                        return (
+                          <td
+                            key={key}
+                            className={`rdp-day${outside ? ' rdp-outside' : ''}${isToday ? ' rdp-today' : ''}`}
+                            data-selected={isSelected || undefined}
+                          >
+                            <button
+                              type="button"
+                              disabled={isFuture}
+                              tabIndex={isSelected ? 0 : -1}
+                              data-day={key}
+                              data-selected-single={isSelected || undefined}
+                              aria-label={ariaLabel}
+                              aria-pressed={isSelected}
+                              onClick={() => onDay(cell)}
+                              onKeyDown={(event) => handleDayKeyDown(event, cell)}
+                            >
+                              <span className="day-number">{cell.getDate()}</span>
+                              {summary?.topColors.length ? (
+                                <span className="dots" aria-hidden>
+                                  {summary.topColors.map(([id, color]) => (
+                                    <span key={id} className="day-dot" style={emotionStyle(color)} />
+                                  ))}
+                                </span>
+                              ) : null}
+                            </button>
+                          </td>
+                        )
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {showGhosts && (
+                <GhostMonthGrid
+                  side="next"
+                  month={nextMonth}
+                  weekStartsOn={weekStartsOn}
+                  weekdays={weekdays}
+                  daySummaries={daySummaries}
+                  selectedDay={day}
+                  todayKey={todayKey}
+                />
+              )}
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   )
-}
+})
 
-const calendarComponents = {
-  DayButton: MoodDayButton,
-  MonthCaption: MonthCaptionPicker,
-  MonthGrid: SwipeableMonthGrid,
-}
-
-function EntryNote({ note, language }: { note: string; language: Language }) {
+const EntryNote = memo(function EntryNote({ note, language }: { note: string; language: Language }) {
   const t = getMessages(language).journal
   const id = useId()
   const text = useRef<HTMLParagraphElement>(null)
@@ -509,15 +678,24 @@ function EntryNote({ note, language }: { note: string; language: Language }) {
   useEffect(() => {
     const paragraph = text.current
     if (!paragraph) return
+    let frame = 0
     const measure = () => {
-      if (!paragraph.isConnected) return
-      const twoLines = Math.ceil(parseFloat(getComputedStyle(paragraph).lineHeight) * 2)
-      setCanExpand(paragraph.scrollHeight > twoLines)
+      if (frame) return
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
+        if (!paragraph.isConnected) return
+        // When collapsed, -webkit-line-clamp: 2 already sets clientHeight to 2 lines — zero getComputedStyle() needed!
+        const next = paragraph.scrollHeight > paragraph.clientHeight + 1
+        setCanExpand((prev) => (prev === next ? prev : next))
+      })
     }
-    const observer = new ResizeObserver(measure)
-    observer.observe(paragraph)
-    void document.fonts.ready.then(measure)
-    return () => observer.disconnect()
+    const unobserve = observeNoteElement(paragraph, measure)
+    if (!fontsLoaded) fontReadyListeners.add(measure)
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame)
+      unobserve()
+      fontReadyListeners.delete(measure)
+    }
   }, [note])
 
   return (
@@ -531,9 +709,24 @@ function EntryNote({ note, language }: { note: string; language: Language }) {
       )}
     </>
   )
-}
+})
 
-export function JournalView({ onEdit, day, month, onDay, onMonth, onDelete, onLog, days, settings, today, language }: {
+export const JournalView = memo(function JournalView({
+  onEdit,
+  day,
+  month,
+  onDay,
+  onMonth,
+  onDelete,
+  onLog,
+  days,
+  daySummaries,
+  layout: layoutSetting,
+  weekStartsOn,
+  today,
+  todayKey,
+  language,
+}: {
   day: string
   month: Date
   onDay: (date: Date) => void
@@ -542,30 +735,66 @@ export function JournalView({ onEdit, day, month, onDay, onMonth, onDelete, onLo
   onDelete: (id: string) => Promise<boolean>
   onLog: () => void
   days: Map<string, Entry[]>
-  settings: Settings
+  daySummaries: Map<string, DaySummary>
+  layout: Settings['layout']
+  weekStartsOn: Settings['weekStartsOn']
   today: Date
+  todayKey: string
   language: Language
 }) {
   const t = getMessages(language).journal
   const locale = localeOf(language)
   const [week, setWeek] = useState(() => localStorage.getItem('feel-week') !== 'false')
-  function navigateMonth(next: Date) {
-    if (week && matchMedia('(max-width:720px)').matches) {
-      const proposed = shiftDays(parseDay(day), next < new Date(month.getFullYear(), month.getMonth(), 1) ? -7 : 7)
-      onDay(proposed > today ? today : proposed)
-    } else onMonth(next)
-  }
   const [deleteTarget, setDeleteTarget] = useState<Entry | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const deleteTrigger = useRef<HTMLButtonElement>(null)
   const dayHeading = useRef<HTMLHeadingElement>(null)
-  const entries = [...(days.get(day) ?? [])].sort((a, b) => b.time.localeCompare(a.time))
-  const date = parseDay(day)
-  const isToday = day === dateKey(today)
-  const layout = settings.layout.filter(({ visible }) => visible)
-  const monthEntries = [...days.keys()].filter((key) => key.startsWith(dateKey(month).slice(0, 7))).length
+
+  const navigateMonth = useCallback((next: Date) => {
+    if (week && matchMedia('(max-width:720px)').matches) {
+      const proposed = shiftDays(parseDay(day), next < new Date(month.getFullYear(), month.getMonth(), 1) ? -7 : 7)
+      onDay(proposed > today ? today : proposed)
+    } else {
+      onMonth(next)
+    }
+  }, [day, month, onDay, onMonth, today, week])
+
+  const dayEntries = days.get(day)
+  const entries = useMemo(() => {
+    if (!dayEntries || dayEntries.length === 0) return []
+    if (dayEntries.length === 1) return dayEntries
+    return [...dayEntries].sort((a, b) => (b.time < a.time ? -1 : b.time > a.time ? 1 : 0))
+  }, [dayEntries])
+
+  const date = useMemo(() => parseDay(day), [day])
+  const isToday = day === todayKey
+  const layout = useMemo(() => layoutSetting.filter(({ visible }) => visible), [layoutSetting])
+
+  const monthPrefix = useMemo(() => dateKey(month).slice(0, 7), [month])
+  const monthEntries = useMemo(() => {
+    let count = 0
+    for (const key of days.keys()) {
+      if (key.startsWith(monthPrefix)) count += 1
+    }
+    return count
+  }, [days, monthPrefix])
+
+  const endMonth = useMemo(
+    () => (week && typeof matchMedia === 'function' && matchMedia('(max-width:720px)').matches && day < todayKey ? shiftMonths(today, 1) : today),
+    [day, today, todayKey, week],
+  )
+
+  const capitalizedWeekday = useMemo(() => {
+    const weekdayTitle = cachedDateFormatter(locale, 'weekday-long', { weekday: 'long' }).format(date)
+    return weekdayTitle.charAt(0).toUpperCase() + weekdayTitle.slice(1)
+  }, [date, locale])
+
+  const formattedSelectedDate = useMemo(
+    () => cachedDateFormatter(locale, 'selected-date', { month: 'long', day: 'numeric', year: 'numeric' }).format(date),
+    [date, locale],
+  )
 
   async function confirmDelete() {
     if (!deleteTarget || deleting) return
@@ -576,37 +805,26 @@ export function JournalView({ onEdit, day, month, onDay, onMonth, onDelete, onLo
     setDeleting(false)
   }
 
-  const weekdayTitle = date.toLocaleDateString(locale, { weekday: 'long' })
-  const capitalizedWeekday = weekdayTitle.charAt(0).toUpperCase() + weekdayTitle.slice(1)
-
   return (
     <div className={`journal-grid ${layout.length === 1 ? 'journal-grid-single' : ''}`}>
       {layout.map(({ id }) => id === 'calendar' ? (
         <Card key={id} className={'panel calendar-panel ' + (week ? 'compact' : '')}>
-          <CalendarContext.Provider value={{ days, language, day, month, today, weekStartsOn: settings.weekStartsOn, onDay, onMonth, onSwipe: navigateMonth, pickerOpen, setPickerOpen }}>
-            <Calendar
-              className="journal-calendar"
-              mode="single"
-              required
-              selected={date}
-              month={month}
-              onMonthChange={navigateMonth}
-              onSelect={onDay}
-              weekStartsOn={settings.weekStartsOn}
-              today={today}
-              disabled={{ after: today }}
-              endMonth={week && matchMedia('(max-width:720px)').matches && day < dateKey(today) ? shiftMonths(today, 1) : today}
-              fixedWeeks
-              formatters={{
-                formatCaption: (value) => {
-                  const caption = value.toLocaleDateString(locale, { month: 'long', year: 'numeric' })
-                  return caption.charAt(0).toUpperCase() + caption.slice(1)
-                },
-                formatWeekdayName: (value) => value.toLocaleDateString(locale, { weekday: 'short' }),
-              }}
-              components={calendarComponents}
-            />
-          </CalendarContext.Provider>
+          <NativeCalendar
+            days={days}
+            daySummaries={daySummaries}
+            language={language}
+            day={day}
+            month={month}
+            today={today}
+            todayKey={todayKey}
+            weekStartsOn={weekStartsOn}
+            onDay={onDay}
+            onMonth={onMonth}
+            onSwipe={navigateMonth}
+            endMonth={endMonth}
+            pickerOpen={pickerOpen}
+            setPickerOpen={setPickerOpen}
+          />
           <div className="calendar-footer">
             <Button variant="ghost" className="today-button" onClick={() => { onMonth(today); onDay(today) }}>{t.today}</Button>
             <button className="week-toggle" aria-expanded={!week} onClick={() => { localStorage.setItem('feel-week', String(!week)); setWeek(!week) }}>{language === 'it' ? (week ? 'Mostra mese' : 'Mostra settimana') : (week ? 'Show month' : 'Show week')}<ChevronDown size={16} /></button>
@@ -620,40 +838,43 @@ export function JournalView({ onEdit, day, month, onDay, onMonth, onDelete, onLo
             <Button variant="ghost" size="sm" className="today-button" onClick={onLog}><Plus size={15} /> {t.log}</Button>
           </div>
           <h2 ref={dayHeading} tabIndex={-1}>{isToday ? t.today : capitalizedWeekday}</h2>
-          <p className="selected-date"><time dateTime={day}>{date.toLocaleDateString(locale, { month: 'long', day: 'numeric', year: 'numeric' })}</time></p>
+          <p className="selected-date"><time dateTime={day}>{formattedSelectedDate}</time></p>
           {entries.length ? (
             <ol key={day} className="entry-list">
-              {entries.map((entry, index) => (
-                <li className="edit-content" onClick={event => {
-                  if (!(event.target as Element).closest('button')) onEdit(entry)
-                }} key={entry.id} style={{ '--stagger': Math.min(index, 5) } as CSSProperties}>
-                  <div className="entry-head">
-                    <div className="entry-time"><Clock3 size={14} /> <time dateTime={`${day}T${entry.time}`}>{displayTime(entry.time, locale)}</time></div>
-                    <Button variant="ghost" size="icon-sm" className="ml-auto"
-                      aria-label={(language === 'it' ? 'Modifica ' : 'Edit ') + entry.time} onClick={() => onEdit(entry)}>
-                      <Pencil />
-                    </Button>
-                    <Button variant="ghost" size="icon-sm" className="entry-delete" aria-haspopup="dialog"
-                      aria-label={t.deleteAria(displayTime(entry.time, locale))} onClick={(event) => {
-                        deleteTrigger.current = event.currentTarget
-                        setDeleteError(false)
-                        setDeleteTarget(entry)
-                      }}><Trash2 aria-hidden /></Button>
-                  </div>
-                  <div className="entry-grades" data-single={entry.grades.length === 1}>
-                    {entry.grades.map((item) => (
-                      <span className="grade-chip" key={item.id}
-                        style={{ ...emotionStyle(item.color), '--level': `${item.value * 10}%` } as CSSProperties}>
-                        <EmotionIcon emotion={item} />
-                        <span className="grade-chip-name">{emotionLabel(item, language)}</span>
-                        {item.value > 0 && <strong className="grade-chip-value">{item.value}/10</strong>}
-                        {item.value > 0 && <span className="grade-chip-bar" aria-hidden />}
-                      </span>
-                    ))}
-                  </div>
-                  {entry.note && <EntryNote note={entry.note} language={language} />}
-                </li>
-              ))}
+              {entries.map((entry, index) => {
+                const formattedTime = displayTime(entry.time, locale)
+                return (
+                  <li className="edit-content" onClick={event => {
+                    if (!(event.target as Element).closest('button')) onEdit(entry)
+                  }} key={entry.id} style={{ '--stagger': Math.min(index, 5) } as CSSProperties}>
+                    <div className="entry-head">
+                      <div className="entry-time"><Clock3 size={14} /> <time dateTime={`${day}T${entry.time}`}>{formattedTime}</time></div>
+                      <Button variant="ghost" size="icon-sm" className="ml-auto"
+                        aria-label={(language === 'it' ? 'Modifica ' : 'Edit ') + entry.time} onClick={() => onEdit(entry)}>
+                        <Pencil />
+                      </Button>
+                      <Button variant="ghost" size="icon-sm" className="entry-delete" aria-haspopup="dialog"
+                        aria-label={t.deleteAria(formattedTime)} onClick={(event) => {
+                          deleteTrigger.current = event.currentTarget
+                          setDeleteError(false)
+                          setDeleteTarget(entry)
+                        }}><Trash2 aria-hidden /></Button>
+                    </div>
+                    <div className="entry-grades" data-single={entry.grades.length === 1}>
+                      {entry.grades.map((item) => (
+                        <span className="grade-chip" key={item.id}
+                          style={{ ...emotionStyle(item.color), '--level': `${item.value * 10}%` } as CSSProperties}>
+                          <EmotionIcon emotion={item} />
+                          <span className="grade-chip-name">{emotionLabel(item, language)}</span>
+                          {item.value > 0 && <strong className="grade-chip-value">{item.value}/10</strong>}
+                          {item.value > 0 && <span className="grade-chip-bar" aria-hidden />}
+                        </span>
+                      ))}
+                    </div>
+                    {entry.note && <EntryNote note={entry.note} language={language} />}
+                  </li>
+                )
+              })}
             </ol>
           ) : (
             <Empty key={day} className="day-empty">
@@ -687,4 +908,4 @@ export function JournalView({ onEdit, day, month, onDay, onMonth, onDelete, onLo
       </AlertDialog>
     </div>
   )
-}
+})
