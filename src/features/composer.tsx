@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react'
+import { memo, useCallback, useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, PointerEvent, Ref } from 'react'
-import { ArrowLeft, CalendarDays, Check, Clock3, NotebookPen, Plus, X } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Check, Clock3, NotebookPen, Plus, Search, X } from 'lucide-react'
 import { EmotionIcon } from '@/components/emotion-icon'
 import { ScrollHint } from '@/components/scroll-hint'
 import { Button } from '@/components/ui/button'
@@ -31,35 +31,85 @@ const wheelCy = 114
 const wheelRadius = 80
 const constellationRadius = 76
 
-const circumplexSpokes = wheelEmotions.map((emotion, index) => ({
-  emotion,
-  rad: ((-30 + index * 60) * Math.PI) / 180,
-}))
+// Precomputed spoke geometry (zero Math.cos/Math.sin per frame!)
+const circumplexSpokes = wheelEmotions.map((emotion, index) => {
+  const rad = ((-30 + index * 60) * Math.PI) / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  const ax = wheelCx + cos * wheelRadius
+  const ay = wheelCy + sin * wheelRadius
+  const isVertical = Math.abs(cos) < 0.2
+  const lx = wheelCx + cos * (wheelRadius + 16)
+  const ly = isVertical
+    ? wheelCy + sin * (wheelRadius + 16) + (sin > 0 ? 4 : -1)
+    : wheelCy + sin * (wheelRadius + 14) + 4
+  const anchor: 'middle' | 'start' | 'end' = isVertical ? 'middle' : cos > 0 ? 'start' : 'end'
+  return { emotion, rad, cos, sin, ax, ay, lx, ly, anchor }
+})
 
-const constellationSpokes = constellationEmotions.map((emotion, index) => ({
-  emotion,
-  rad: ((-90 + index * 30) * Math.PI) / 180,
-}))
+const constellationSpokes = constellationEmotions.map((emotion, index) => {
+  const rad = ((-90 + index * 30) * Math.PI) / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  const ax = wheelCx + cos * constellationRadius
+  const ay = wheelCy + sin * constellationRadius
+  const isVertical = Math.abs(cos) < 0.15
+  const lx = wheelCx + cos * (constellationRadius + 15)
+  const ly = isVertical
+    ? wheelCy + sin * (constellationRadius + 15) + (sin > 0 ? 5 : -2)
+    : wheelCy + sin * (constellationRadius + 14) + 3.5
+  const anchor: 'middle' | 'start' | 'end' = isVertical ? 'middle' : cos > 0 ? 'start' : 'end'
+  return { emotion, rad, cos, sin, ax, ay, lx, ly, anchor }
+})
+const constellationSpokeById = new Map(constellationSpokes.map((s) => [s.emotion.id, s]))
+
+// Pre-parsed RGB cache for zero-allocation color blending during 120Hz drags
+const rgbCache = new Map<string, [number, number, number]>()
+function parseHexRgb(color: string): [number, number, number] {
+  let rgb = rgbCache.get(color)
+  if (!rgb) {
+    const start = color.charCodeAt(0) === 35 ? 1 : 0
+    const n = parseInt(color.slice(start, start + 6), 16)
+    rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+    if (rgbCache.size < 128) rgbCache.set(color, rgb)
+  }
+  return rgb
+}
 
 function blendHexColors(grades: Grade[]) {
   if (!grades.length || grades[0].id === 'neutral') return neutralEmotion.color
+  if (grades.length === 1) return grades[0].color
   let r = 0, g = 0, b = 0, total = 0
-  for (const item of grades) {
+  for (let i = 0; i < grades.length; i += 1) {
+    const item = grades[i]
     const w = item.value || 1
-    const hex = item.color.replace('#', '')
-    r += parseInt(hex.slice(0, 2), 16) * w
-    g += parseInt(hex.slice(2, 4), 16) * w
-    b += parseInt(hex.slice(4, 6), 16) * w
+    const [cr, cg, cb] = parseHexRgb(item.color)
+    r += cr * w
+    g += cg * w
+    b += cb * w
     total += w
   }
   return `rgb(${Math.round(r / total)} ${Math.round(g / total)} ${Math.round(b / total)})`
 }
 
-function svgPoint(event: PointerEvent<SVGSVGElement>) {
-  return new DOMPoint(event.clientX, event.clientY).matrixTransform(event.currentTarget.getScreenCTM()!.inverse())
+function mapClientToSvg(clientX: number, clientY: number, invCtm: DOMMatrix) {
+  return {
+    x: invCtm.a * clientX + invCtm.c * clientY + invCtm.e,
+    y: invCtm.b * clientX + invCtm.d * clientY + invCtm.f,
+  }
 }
 
-function WheelPicker({ point, onPoint, language }: {
+function formatGradeReadout(grades: Grade[], language: Language) {
+  let out = ''
+  for (let i = 0; i < grades.length; i += 1) {
+    const item = grades[i]
+    const seg = item.id === 'neutral' ? emotionLabel(item, language) : `${emotionLabel(item, language)}\u00a0${item.value}/10`
+    out = i === 0 ? seg : `${out} · ${seg}`
+  }
+  return out
+}
+
+const WheelPicker = memo(function WheelPicker({ point, onPoint, language }: {
   point: Point | null
   onPoint: (point: Point) => void
   language: Language
@@ -67,23 +117,113 @@ function WheelPicker({ point, onPoint, language }: {
   const t = getMessages(language).composer
   const svgRef = useRef<SVGSVGElement>(null)
   const dragging = useRef(false)
+  const invCtmRef = useRef<DOMMatrix | null>(null)
+  const livePointRef = useRef<Point | null>(point)
+  const prevReadoutRef = useRef('')
+  const prevColorRef = useRef('')
+
+  // Direct SVG/DOM refs for zero-React-re-render 120Hz pointermove updates!
+  const glowCircleRef = useRef<SVGCircleElement>(null)
+  const glowStop0Ref = useRef<SVGStopElement>(null)
+  const glowStop1Ref = useRef<SVGStopElement>(null)
+  const vectorLineRef = useRef<SVGLineElement>(null)
+  const centerDotRef = useRef<SVGCircleElement>(null)
+  const knobRef = useRef<SVGCircleElement>(null)
+  const readoutRef = useRef<HTMLParagraphElement>(null)
+  const resultWrapRef = useRef<HTMLDivElement>(null)
+  const spokeLineRefs = useRef<(SVGLineElement | null)[]>([])
+  const spokeDotRefs = useRef<(SVGCircleElement | null)[]>([])
+  const spokeTextRefs = useRef<(SVGTextElement | null)[]>([])
+
   const { x, y } = point ?? center
-  const grades = point ? wheelGrades(point) : []
+  const grades = useMemo(() => (point ? wheelGrades(point) : []), [point])
   const activeColor = blendHexColors(grades)
-  const activeIds = new Set(grades.map((item) => item.id))
+  const activeIds = useMemo(() => new Set(grades.map((item) => item.id)), [grades])
   const px = wheelCx + x * wheelRadius
   const py = wheelCy + y * wheelRadius
 
-  function updateFromEvent(event: PointerEvent<SVGSVGElement>) {
-    const { x: sx, y: sy } = svgPoint(event)
+  function paintLivePoint(next: Point) {
+    livePointRef.current = next
+    const nx = wheelCx + next.x * wheelRadius
+    const ny = wheelCy + next.y * wheelRadius
+    const nextGrades = wheelGrades(next)
+    const nextColor = blendHexColors(nextGrades)
+    const isNeutral = nextGrades[0]?.id === 'neutral'
+
+    if (glowCircleRef.current) {
+      glowCircleRef.current.setAttribute('transform', `translate(${nx - wheelCx} ${ny - wheelCy})`)
+    }
+    if (nextColor !== prevColorRef.current) {
+      prevColorRef.current = nextColor
+      if (glowStop0Ref.current) {
+        glowStop0Ref.current.setAttribute('stop-color', nextColor)
+        glowStop0Ref.current.setAttribute('stop-opacity', '0.36')
+      }
+      if (glowStop1Ref.current) {
+        glowStop1Ref.current.setAttribute('stop-color', nextColor)
+      }
+      if (vectorLineRef.current) vectorLineRef.current.setAttribute('stroke', nextColor)
+      if (knobRef.current) {
+        knobRef.current.setAttribute('fill', 'var(--card)')
+        knobRef.current.setAttribute('stroke', nextColor)
+      }
+    }
+    if (vectorLineRef.current) {
+      vectorLineRef.current.setAttribute('x2', String(nx))
+      vectorLineRef.current.setAttribute('y2', String(ny))
+      vectorLineRef.current.setAttribute('visibility', 'visible')
+    }
+    if (knobRef.current) {
+      knobRef.current.setAttribute('cx', String(nx))
+      knobRef.current.setAttribute('cy', String(ny))
+    }
+    const nextReadout = formatGradeReadout(nextGrades, language)
+    if (nextReadout !== prevReadoutRef.current) {
+      prevReadoutRef.current = nextReadout
+      if (centerDotRef.current) {
+        centerDotRef.current.setAttribute('data-neutral', String(isNeutral))
+      }
+      for (let i = 0; i < circumplexSpokes.length; i += 1) {
+        const id = circumplexSpokes[i].emotion.id
+        const active = (nextGrades[0]?.id === id) || (nextGrades[1]?.id === id)
+        const line = spokeLineRefs.current[i]
+        if (line) {
+          line.setAttribute('stroke-opacity', active ? '0.6' : '0.22')
+          line.setAttribute('stroke-width', active ? '1.8' : '1')
+        }
+        const dot = spokeDotRefs.current[i]
+        if (dot) {
+          dot.setAttribute('r', active ? '5' : '3.5')
+          dot.setAttribute('fill-opacity', active ? '1' : '0.65')
+        }
+        const txt = spokeTextRefs.current[i]
+        if (txt) {
+          txt.setAttribute('data-active', String(active))
+        }
+      }
+      if (readoutRef.current) readoutRef.current.textContent = nextReadout
+      if (resultWrapRef.current) resultWrapRef.current.setAttribute('data-neutral', String(isNeutral))
+    }
+  }
+
+  function pointFromEvent(event: PointerEvent<SVGSVGElement>): Point {
+    let inv = invCtmRef.current
+    if (!inv) {
+      const ctm = event.currentTarget.getScreenCTM()
+      if (!ctm) return center
+      inv = ctm.inverse()
+      invCtmRef.current = inv
+    }
+    const { x: sx, y: sy } = mapClientToSvg(event.clientX, event.clientY, inv)
     let dx = (sx - wheelCx) / wheelRadius
     let dy = (sy - wheelCy) / wheelRadius
-    const len = Math.hypot(dx, dy)
-    if (len > 1) {
+    const lenSq = dx * dx + dy * dy
+    if (lenSq > 1) {
+      const len = Math.sqrt(lenSq)
       dx /= len
       dy /= len
     }
-    onPoint({ x: dx, y: dy })
+    return { x: dx, y: dy }
   }
 
   function handleKeyDown(event: KeyboardEvent<SVGSVGElement>) {
@@ -102,8 +242,9 @@ function WheelPicker({ point, onPoint, language }: {
     event.preventDefault()
     let nx = x + dx
     let ny = y + dy
-    const len = Math.hypot(nx, ny)
-    if (len > 1) {
+    const lenSq = nx * nx + ny * ny
+    if (lenSq > 1) {
+      const len = Math.sqrt(lenSq)
       nx /= len
       ny /= len
     }
@@ -122,40 +263,59 @@ function WheelPicker({ point, onPoint, language }: {
           className="wheel-svg"
           onPointerDown={(event) => {
             dragging.current = true
+            const ctm = event.currentTarget.getScreenCTM()
+            invCtmRef.current = ctm ? ctm.inverse() : null
             svgRef.current?.setPointerCapture(event.pointerId)
-            updateFromEvent(event)
+            const next = pointFromEvent(event)
+            livePointRef.current = next
+            onPoint(next)
           }}
           onPointerMove={(event) => {
-            if (dragging.current) updateFromEvent(event)
+            if (!dragging.current) return
+            paintLivePoint(pointFromEvent(event))
           }}
-          onPointerUp={() => { dragging.current = false }}
-          onPointerCancel={() => { dragging.current = false }}
+          onPointerUp={() => {
+            if (!dragging.current) return
+            dragging.current = false
+            invCtmRef.current = null
+            if (livePointRef.current) onPoint(livePointRef.current)
+          }}
+          onPointerCancel={() => {
+            dragging.current = false
+            invCtmRef.current = null
+            if (livePointRef.current) onPoint(livePointRef.current)
+          }}
           onKeyDown={handleKeyDown}
         >
           <defs>
-            <radialGradient id="wheel-glow" cx={`${((px / 360) * 100).toFixed(1)}%`} cy={`${((py / 228) * 100).toFixed(1)}%`} r="46%">
-              <stop offset="0%" stopColor={activeColor} stopOpacity={point ? 0.36 : 0.08} />
-              <stop offset="100%" stopColor={activeColor} stopOpacity="0" />
+            <clipPath id="wheel-clip">
+              <circle cx={wheelCx} cy={wheelCy} r={wheelRadius} />
+            </clipPath>
+            <radialGradient id="wheel-glow" cx="50%" cy="50%" r="50%">
+              <stop ref={glowStop0Ref} offset="0%" stopColor={activeColor} stopOpacity={point ? 0.36 : 0.08} />
+              <stop ref={glowStop1Ref} offset="100%" stopColor={activeColor} stopOpacity="0" />
             </radialGradient>
           </defs>
-          <circle cx={wheelCx} cy={wheelCy} r={wheelRadius} fill="url(#wheel-glow)" />
+          <g clipPath="url(#wheel-clip)">
+            <circle
+              ref={glowCircleRef}
+              cx={wheelCx}
+              cy={wheelCy}
+              r={wheelRadius * 1.45}
+              fill="url(#wheel-glow)"
+              transform={`translate(${px - wheelCx} ${py - wheelCy})`}
+            />
+          </g>
           <circle cx={wheelCx} cy={wheelCy} r={wheelRadius} className="constellation-ring" />
           <circle cx={wheelCx} cy={wheelCy} r={wheelRadius * 0.66} className="constellation-ring constellation-ring-inner" />
           <circle cx={wheelCx} cy={wheelCy} r={wheelRadius * 0.33} className="constellation-ring constellation-ring-inner" />
 
-          {circumplexSpokes.map(({ emotion, rad }) => {
-            const ax = wheelCx + Math.cos(rad) * wheelRadius
-            const ay = wheelCy + Math.sin(rad) * wheelRadius
-            const isVertical = Math.abs(Math.cos(rad)) < 0.2
-            const lx = wheelCx + Math.cos(rad) * (wheelRadius + 16)
-            const ly = isVertical
-              ? wheelCy + Math.sin(rad) * (wheelRadius + 16) + (Math.sin(rad) > 0 ? 4 : -1)
-              : wheelCy + Math.sin(rad) * (wheelRadius + 14) + 4
-            const anchor = isVertical ? 'middle' : Math.cos(rad) > 0 ? 'start' : 'end'
+          {circumplexSpokes.map(({ emotion, ax, ay, lx, ly, anchor }, i) => {
             const isActive = activeIds.has(emotion.id)
             return (
               <g key={emotion.id}>
                 <line
+                  ref={(el) => { spokeLineRefs.current[i] = el }}
                   x1={wheelCx}
                   y1={wheelCy}
                   x2={ax}
@@ -164,17 +324,49 @@ function WheelPicker({ point, onPoint, language }: {
                   strokeOpacity={isActive ? 0.6 : 0.22}
                   strokeWidth={isActive ? 1.8 : 1}
                 />
-                <circle cx={ax} cy={ay} r={isActive ? 5 : 3.5} fill={emotion.color} fillOpacity={isActive ? 1 : 0.65} />
-                <text x={lx} y={ly} textAnchor={anchor} className="constellation-label" data-active={isActive}>
+                <circle
+                  ref={(el) => { spokeDotRefs.current[i] = el }}
+                  cx={ax}
+                  cy={ay}
+                  r={isActive ? 5 : 3.5}
+                  fill={emotion.color}
+                  fillOpacity={isActive ? 1 : 0.65}
+                />
+                <text
+                  ref={(el) => { spokeTextRefs.current[i] = el }}
+                  x={lx}
+                  y={ly}
+                  textAnchor={anchor}
+                  className="constellation-label"
+                  data-active={isActive}
+                >
                   {emotionLabel(emotion, language)}
                 </text>
               </g>
             )
           })}
 
-          {point && <line x1={wheelCx} y1={wheelCy} x2={px} y2={py} stroke={activeColor} strokeWidth={2} strokeOpacity={0.75} />}
-          <circle cx={wheelCx} cy={wheelCy} r={3.2} className="constellation-center" data-neutral={Boolean(point && grades[0]?.id === 'neutral')} />
+          <line
+            ref={vectorLineRef}
+            x1={wheelCx}
+            y1={wheelCy}
+            x2={px}
+            y2={py}
+            stroke={activeColor}
+            strokeWidth={2}
+            strokeOpacity={0.75}
+            visibility={point ? 'visible' : 'hidden'}
+          />
           <circle
+            ref={centerDotRef}
+            cx={wheelCx}
+            cy={wheelCy}
+            r={3.2}
+            className="constellation-center"
+            data-neutral={Boolean(point && grades[0]?.id === 'neutral')}
+          />
+          <circle
+            ref={knobRef}
             cx={px}
             cy={py}
             r={8.5}
@@ -184,24 +376,24 @@ function WheelPicker({ point, onPoint, language }: {
           />
         </svg>
       </div>
-      <div className="compass-result" data-neutral={!point || grades[0]?.id === 'neutral'}>
-        <p aria-live="polite">
-          {point
-            ? grades.map((item) => item.id === 'neutral' ? emotionLabel(item, language) : `${emotionLabel(item, language)}\u00a0${item.value}/10`).join(' · ')
-            : t.wheelHint}
+      <div ref={resultWrapRef} className="compass-result" data-neutral={!point || grades[0]?.id === 'neutral'}>
+        <p ref={readoutRef} aria-live="polite">
+          {point ? formatGradeReadout(grades, language) : t.wheelHint}
         </p>
         <Button type="button" variant="ghost" onClick={() => onPoint(center)}>{t.center}</Button>
       </div>
     </div>
   )
-}
+})
 
 function setOrbValue(state: ConstellationState, id: string, value: number): ConstellationState {
   if (value <= 0) {
+    if (!(id in state.values) && !state.neutral) return state
     const values = { ...state.values }
     delete values[id]
     return { values, order: state.order.filter((item) => item !== id), neutral: false }
   }
+  if (state.values[id] === value && !state.neutral) return state
   const nextOrder = state.order.includes(id) ? state.order : [...state.order, id]
   const values = { ...state.values, [id]: value }
   if (nextOrder.length > maxOrbs) {
@@ -211,7 +403,7 @@ function setOrbValue(state: ConstellationState, id: string, value: number): Cons
   return { values, order: nextOrder, neutral: false }
 }
 
-function ConstellationPicker({ state, onChange, language }: {
+const ConstellationPicker = memo(function ConstellationPicker({ state, onChange, language }: {
   state: ConstellationState
   onChange: (next: ConstellationState) => void
   language: Language
@@ -219,33 +411,50 @@ function ConstellationPicker({ state, onChange, language }: {
   const t = getMessages(language).composer
   const svgRef = useRef<SVGSVGElement>(null)
   const draggingId = useRef<string | null>(null)
-  const grades = constellationGrades(state.values, state.neutral)
+  const invCtmRef = useRef<DOMMatrix | null>(null)
+  const grades = useMemo(() => constellationGrades(state.values, state.neutral), [state.neutral, state.values])
   const blend = blendHexColors(grades)
 
-  const orbs = constellationSpokes.flatMap(({ emotion, rad }) => {
-    const value = state.values[emotion.id]
-    if (!value) return []
-    const dist = (value / 10) * constellationRadius
-    return [{ emotion, value, x: wheelCx + Math.cos(rad) * dist, y: wheelCy + Math.sin(rad) * dist }]
-  })
+  const orbs = useMemo(() => {
+    const out: { emotion: Emotion; value: number; x: number; y: number }[] = []
+    for (let i = 0; i < constellationSpokes.length; i += 1) {
+      const { emotion, cos, sin } = constellationSpokes[i]
+      const value = state.values[emotion.id]
+      if (!value) continue
+      const dist = (value / 10) * constellationRadius
+      out.push({ emotion, value, x: wheelCx + cos * dist, y: wheelCy + sin * dist })
+    }
+    return out
+  }, [state.values])
 
   function svgCoords(event: PointerEvent<SVGSVGElement>) {
-    return svgPoint(event)
+    let inv = invCtmRef.current
+    if (!inv) {
+      const ctm = event.currentTarget.getScreenCTM()
+      if (!ctm) return { x: wheelCx, y: wheelCy }
+      inv = ctm.inverse()
+      invCtmRef.current = inv
+    }
+    return mapClientToSvg(event.clientX, event.clientY, inv)
   }
 
   function projectToSpoke(id: string, x: number, y: number, allowRemove: boolean) {
-    const spoke = constellationSpokes.find(({ emotion }) => emotion.id === id)
+    const spoke = constellationSpokeById.get(id)
     if (!spoke) return
-    const proj = (x - wheelCx) * Math.cos(spoke.rad) + (y - wheelCy) * Math.sin(spoke.rad)
+    const proj = (x - wheelCx) * spoke.cos + (y - wheelCy) * spoke.sin
     if (allowRemove && proj < constellationRadius * 0.08) {
-      onChange(setOrbValue(state, id, 0))
+      const next = setOrbValue(state, id, 0)
+      if (next !== state) onChange(next)
       return
     }
     const value = Math.max(1, Math.min(10, Math.round((proj / constellationRadius) * 10)))
-    onChange(setOrbValue(state, id, value))
+    const next = setOrbValue(state, id, value)
+    if (next !== state) onChange(next)
   }
 
   function handlePointerDown(event: PointerEvent<SVGSVGElement>) {
+    const ctm = event.currentTarget.getScreenCTM()
+    invCtmRef.current = ctm ? ctm.inverse() : null
     const target = event.target as Element
     const orbEl = target.closest<SVGElement>('[data-orb]')
     if (orbEl?.dataset.orb) {
@@ -260,16 +469,20 @@ function ConstellationPicker({ state, onChange, language }: {
       return
     }
     const { x, y } = svgCoords(event)
-    const dist = Math.hypot(x - wheelCx, y - wheelCy)
-    if (dist < 14) {
+    const dx = x - wheelCx
+    const dy = y - wheelCy
+    const distSq = dx * dx + dy * dy
+    if (distSq < 196) {
       onChange({ values: {}, order: [], neutral: true })
       return
     }
-    if (dist > constellationRadius + 16) return
+    const maxR = constellationRadius + 16
+    if (distSq > maxR * maxR) return
     let nearest = constellationSpokes[0]
     let bestDot = -Infinity
-    for (const spoke of constellationSpokes) {
-      const dot = (x - wheelCx) * Math.cos(spoke.rad) + (y - wheelCy) * Math.sin(spoke.rad)
+    for (let i = 0; i < constellationSpokes.length; i += 1) {
+      const spoke = constellationSpokes[i]
+      const dot = dx * spoke.cos + dy * spoke.sin
       if (dot > bestDot) {
         bestDot = dot
         nearest = spoke
@@ -288,6 +501,7 @@ function ConstellationPicker({ state, onChange, language }: {
 
   function handlePointerUp() {
     draggingId.current = null
+    invCtmRef.current = null
   }
 
   function handleNodeKeyDown(event: KeyboardEvent<SVGGElement>, id: string) {
@@ -341,18 +555,8 @@ function ConstellationPicker({ state, onChange, language }: {
             />
           )}
 
-          {constellationSpokes.map(({ emotion, rad }) => {
+          {constellationSpokes.map(({ emotion, ax, ay, lx, ly, anchor }) => {
             const val = state.values[emotion.id] ?? 0
-            const ax = wheelCx + Math.cos(rad) * constellationRadius
-            const ay = wheelCy + Math.sin(rad) * constellationRadius
-            const cos = Math.cos(rad)
-            const sin = Math.sin(rad)
-            const isVertical = Math.abs(cos) < 0.15
-            const lx = wheelCx + cos * (constellationRadius + 15)
-            const ly = isVertical
-              ? wheelCy + sin * (constellationRadius + 15) + (sin > 0 ? 5 : -2)
-              : wheelCy + sin * (constellationRadius + 14) + 3.5
-            const anchor = isVertical ? 'middle' : cos > 0 ? 'start' : 'end'
             return (
               <g key={emotion.id}>
                 <line
@@ -404,17 +608,15 @@ function ConstellationPicker({ state, onChange, language }: {
       </div>
       <div className="compass-result" data-neutral={!grades.length || state.neutral}>
         <p aria-live="polite">
-          {grades.length
-            ? grades.map((item) => item.id === 'neutral' ? emotionLabel(item, language) : `${emotionLabel(item, language)}\u00a0${item.value}/10`).join(' · ')
-            : t.constellationHint}
+          {grades.length ? formatGradeReadout(grades, language) : t.constellationHint}
         </p>
         <Button type="button" variant="ghost" onClick={() => onChange({ values: {}, order: [], neutral: true })}>{t.neutral}</Button>
       </div>
     </div>
   )
-}
+})
 
-function EmotionChoices({ options, selectedValues, onSelect, language }: {
+const EmotionChoices = memo(function EmotionChoices({ options, selectedValues, onSelect, language }: {
   options: Emotion[]
   selectedValues: Map<string, number>
   onSelect: (emotion: Emotion) => void
@@ -427,6 +629,7 @@ function EmotionChoices({ options, selectedValues, onSelect, language }: {
         const isSelected = value !== undefined
         return (
           <Button key={emotion.id} type="button" variant="outline" className="emotion-choice"
+            style={emotionStyle(emotion.color)}
             aria-pressed={isSelected} onClick={() => onSelect(emotion)}>
             <EmotionIcon emotion={emotion} />
             <span className="emotion-choice-name">{emotionLabel(emotion, language)}</span>
@@ -436,28 +639,46 @@ function EmotionChoices({ options, selectedValues, onSelect, language }: {
       })}
     </div>
   )
-}
+})
 
-function Intensity({ emotion, value, onValue, fieldsetRef, language }: {
+const Intensity = memo(function Intensity({ emotion, value, onValue, fieldsetRef, language, compact = false }: {
   emotion: Emotion
   value?: number
   onValue: (value: number, fromKeyboard: boolean) => void
   fieldsetRef?: Ref<HTMLFieldSetElement>
   language: Language
+  compact?: boolean
 }) {
   const t = getMessages(language).composer
   return (
-    <fieldset ref={fieldsetRef} tabIndex={fieldsetRef ? -1 : undefined} className="intensity" style={emotionStyle(emotion.color)}>
-      <legend>{t.intensityLegend(emotionLabel(emotion, language))}</legend>
-      <div className="intensity-values">
-        {Array.from({ length: 10 }, (_, i) => (
-          <Button key={i} type="button" variant="outline" aria-pressed={value === i + 1}
-            onClick={(event) => onValue(i + 1, event.detail === 0)}>{i + 1}</Button>
-        ))}
+    <fieldset ref={fieldsetRef} tabIndex={fieldsetRef ? -1 : undefined} className={`intensity${compact ? ' intensity-compact' : ''}`} style={emotionStyle(emotion.color)}>
+      <div className="intensity-head">
+        <legend>{t.intensityLegend(emotionLabel(emotion, language))}</legend>
+        <span className="intensity-scale" aria-hidden>{t.subtle} → {t.intense}</span>
       </div>
-      <div className="intensity-labels"><span>{t.subtle}</span><span>{t.intense}</span></div>
+      <div className="intensity-values">
+        {Array.from({ length: 10 }, (_, i) => {
+          const step = i + 1
+          const active = value === step
+          const filled = value !== undefined && step < value
+          return (
+            <Button key={i} type="button" variant="ghost" aria-pressed={active}
+              data-filled={filled || undefined}
+              onClick={(event) => onValue(step, event.detail === 0)}>{step}</Button>
+          )
+        })}
+      </div>
+      {!compact && <div className="intensity-labels"><span>{t.subtle}</span><span>{t.intense}</span></div>}
     </fieldset>
   )
+})
+
+function gradesEqual(a: Grade[], b: Grade[]) {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id || a[i].value !== b[i].value || a[i].color !== b[i].color || a[i].name !== b[i].name) return false
+  }
+  return true
 }
 
 export default function Composer({ entry, day, open, onOpenChange, onCloseFocus, savedEmotions, onSave, language }: {
@@ -476,15 +697,16 @@ export default function Composer({ entry, day, open, onOpenChange, onCloseFocus,
   const it = language === 'it'
   const [query, setQuery] = useState('')
   const [dateOpen, setDateOpen] = useState(false)
-  const options = [...savedEmotions, ...coreEmotions, ...complexEmotions].filter(item =>
-    emotionLabel(item, language).toLowerCase().includes(query.trim().toLowerCase()))
-  // A merged entry may retain a wheel point that describes only some of its grades.
-  const wheel = entry?.point && JSON.stringify(wheelGrades(entry.point)) === JSON.stringify(entry.grades)
-  const neutral = entry?.grades[0]?.id === 'neutral'
-  const [mode, setMode] = useState<Mode>(wheel || neutral ? 'wheel' : 'complex')
-  const [point, setPoint] = useState<Point | null>(neutral ? center : entry?.point ?? null)
+
+  // Compute initial mode once (never re-runs JSON.stringify on every render!)
+  const [mode, setMode] = useState<Mode>(() => {
+    const isNeutral = entry?.grades[0]?.id === 'neutral'
+    const isWheel = Boolean(entry?.point && gradesEqual(wheelGrades(entry.point), entry.grades))
+    return isWheel || isNeutral ? 'wheel' : 'complex'
+  })
+  const [point, setPoint] = useState<Point | null>(() => (entry?.grades[0]?.id === 'neutral' ? center : entry?.point ?? null))
   const [constellation, setConstellation] = useState<ConstellationState>(emptyConstellation)
-  const [complexGrades, setComplexGrades] = useState<ComplexSelection[]>(neutral ? [] : entry?.grades ?? [])
+  const [complexGrades, setComplexGrades] = useState<ComplexSelection[]>(() => (entry?.grades[0]?.id === 'neutral' ? [] : entry?.grades ?? []))
   const [activeComplexId, setActiveComplexId] = useState<string | null>(null)
   const complexIntensity = useRef<HTMLFieldSetElement>(null)
   const complexScrollRef = useRef<HTMLDivElement>(null)
@@ -503,47 +725,76 @@ export default function Composer({ entry, day, open, onOpenChange, onCloseFocus,
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(false)
 
+  // Memoize emotion list & lowercased search index
+  const indexedOptions = useMemo(
+    () => [...savedEmotions, ...coreEmotions, ...complexEmotions].map((item) => ({
+      item,
+      search: emotionLabel(item, language).toLowerCase(),
+    })),
+    [language, savedEmotions],
+  )
+
+  const options = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return indexedOptions.map(({ item }) => item)
+    const out: Emotion[] = []
+    for (let i = 0; i < indexedOptions.length; i += 1) {
+      if (indexedOptions[i].search.includes(q)) out.push(indexedOptions[i].item)
+    }
+    return out
+  }, [indexedOptions, query])
+
   const isToday = entryDay === todayKey
-  const personalEmotion = { id: 'personal', name: personalName.trim(), color: personalColor }
+  const personalEmotion = useMemo(
+    () => ({ id: 'personal', name: personalName.trim(), color: personalColor }),
+    [personalColor, personalName],
+  )
   const activeComplex = complexGrades.find((item) => item.id === activeComplexId) ?? complexGrades.at(-1) ?? null
-  const selectedComplexValues = new Map(complexGrades.map((item) => [item.id, item.value]))
+  const selectedComplexValues = useMemo(
+    () => new Map(complexGrades.map((item) => [item.id, item.value])),
+    [complexGrades],
+  )
   const hasValidPersonal = Boolean(personalEmotion.name && personalValue)
-  const complexCleanGrades = complexGrades.map((item) => grade(item, item.value))
-  const complexRatedGrades = complexCleanGrades.filter((item) => item.value > 0)
-  const complexDraftGrades: Grade[] = personal
-    ? hasValidPersonal
-      ? [...complexRatedGrades, grade(personalEmotion, personalValue)]
-      : []
-    : complexCleanGrades
-  const grades = {
-    wheel: point ? wheelGrades(point) : [],
-    custom: constellationGrades(constellation.values, constellation.neutral),
-    complex: complexDraftGrades,
-  }[mode]
+
+  // Compute ONLY the active mode's grades (never evaluates all 3 modes!)
+  const grades = useMemo<Grade[]>(() => {
+    if (mode === 'wheel') return point ? wheelGrades(point) : []
+    if (mode === 'custom') return constellationGrades(constellation.values, constellation.neutral)
+    const clean = complexGrades.map((item) => grade(item, item.value))
+    if (personal) {
+      return hasValidPersonal
+        ? [...clean.filter((item) => item.value > 0), grade(personalEmotion, personalValue)]
+        : []
+    }
+    return clean
+  }, [complexGrades, constellation.neutral, constellation.values, hasValidPersonal, mode, personal, personalEmotion, personalValue, point])
+
   const canSave = validGrades(grades) && Boolean(entryDay) && entryDay <= todayKey
 
   function resolvePersonalEmotion(): Emotion {
-    return savedEmotions.find((emotion) => emotion.name.toLowerCase() === personalEmotion.name.toLowerCase() &&
+    const lower = personalEmotion.name.toLowerCase()
+    return savedEmotions.find((emotion) => emotion.name.toLowerCase() === lower &&
       emotion.color === personalEmotion.color) ?? { ...personalEmotion, id: createId() }
   }
 
-  function toggleComplexEmotion(emotion: Emotion) {
-    const exists = complexGrades.some((item) => item.id === emotion.id)
-    if (exists) {
-      const next = complexGrades.filter((item) => item.id !== emotion.id)
-      setComplexGrades(next)
-      if (activeComplexId === emotion.id) setActiveComplexId(next.at(-1)?.id ?? null)
-      return
-    }
-    setQuery('')
-    setComplexGrades([...complexGrades, grade(emotion, 0)])
-    setActiveComplexId(emotion.id)
-    requestAnimationFrame(() => complexIntensity.current?.focus())
-  }
+  const toggleComplexEmotion = useCallback((emotion: Emotion) => {
+    setComplexGrades((current) => {
+      const exists = current.some((item) => item.id === emotion.id)
+      if (exists) {
+        const next = current.filter((item) => item.id !== emotion.id)
+        setActiveComplexId((prev) => (prev === emotion.id ? next.at(-1)?.id ?? null : prev))
+        return next
+      }
+      setQuery('')
+      setActiveComplexId(emotion.id)
+      requestAnimationFrame(() => complexIntensity.current?.focus())
+      return [...current, grade(emotion, 0)]
+    })
+  }, [])
 
-  function rateComplexEmotion(id: string, value: number) {
+  const rateComplexEmotion = useCallback((id: string, value: number) => {
     setComplexGrades((current) => current.map((item) => item.id === id ? { ...item, value } : item))
-  }
+  }, [])
 
   function removeComplexEmotion(id: string) {
     const next = complexGrades.filter((item) => item.id !== id)
@@ -589,7 +840,7 @@ export default function Composer({ entry, day, open, onOpenChange, onCloseFocus,
         }
         keptGrades = [...byId.values()].sort((a, b) => b.value - a.value)
       }
-      const entry: Entry = {
+      const nextEntry: Entry = {
         id: original?.id ?? createId(),
         day: entryDay,
         time: time || localTime(new Date()),
@@ -597,7 +848,7 @@ export default function Composer({ entry, day, open, onOpenChange, onCloseFocus,
         note: notes.trim(),
         ...(mode === 'wheel' && point ? { point } : {}),
       }
-      if (await onSave(entry, emotionsToSave)) onOpenChange(false)
+      if (await onSave(nextEntry, emotionsToSave)) onOpenChange(false)
       else setError(true)
     } catch {
       setError(true)
@@ -610,9 +861,19 @@ export default function Composer({ entry, day, open, onOpenChange, onCloseFocus,
   function changeOpen(next: boolean) {
     if (saving) return
     const dirty = notes !== (original?.note ?? '') || entryDay !== day || time !== initialTime.current ||
-      personalName || JSON.stringify(grades) !== JSON.stringify(original?.grades ?? [])
+      personalName || !gradesEqual(grades, original?.grades ?? [])
     if (next || !dirty || confirm(it ? 'Scartare le modifiche?' : 'Discard changes?')) onOpenChange(next)
   }
+
+  const activeComplexIdForRate = activeComplex?.id ?? null
+  const handleRateActive = useCallback((value: number) => {
+    if (activeComplexIdForRate) rateComplexEmotion(activeComplexIdForRate, value)
+  }, [activeComplexIdForRate, rateComplexEmotion])
+
+  const personalDisplayEmotion = useMemo(
+    () => ({ ...personalEmotion, name: personalEmotion.name || t.personalFallback }),
+    [personalEmotion, t.personalFallback],
+  )
 
   return (
     <Drawer open={open} onOpenChange={changeOpen} autoFocus>
@@ -626,7 +887,7 @@ export default function Composer({ entry, day, open, onOpenChange, onCloseFocus,
           <form className="composer-form" onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.currentTarget.requestSubmit() } }} onSubmit={submit}>
             <DrawerHeader className="composer-header">
               <DrawerTitle>{original ? (it ? 'Modifica voce' : 'Edit entry') : isToday ? t.titleToday : t.titlePast}</DrawerTitle>
-              <DrawerClose asChild><Button ref={closeButton} variant="ghost" size="icon-lg" aria-label={t.closeAria} disabled={saving}><X /></Button></DrawerClose>
+              <DrawerClose asChild><Button ref={closeButton} variant="ghost" size="icon-lg" className="composer-close" aria-label={t.closeAria} disabled={saving}><X size={16} /></Button></DrawerClose>
               <DrawerDescription className="sr-only">{t.description}</DrawerDescription>
               <button type="button" className="date-summary" aria-expanded={dateOpen} onClick={() => setDateOpen(!dateOpen)}><CalendarDays size={16} />{isToday ? (it ? 'Oggi' : 'Today') : entryDay} · {time}</button>
               {dateOpen && <div className="datetime-fields" data-vaul-no-drag="">
@@ -651,70 +912,86 @@ export default function Composer({ entry, day, open, onOpenChange, onCloseFocus,
                 </TabsList>
                 <TabsContent value="wheel"><WheelPicker point={point} onPoint={setPoint} language={language} /></TabsContent>
                 <TabsContent value="custom"><ConstellationPicker state={constellation} onChange={setConstellation} language={language} /></TabsContent>
-                <TabsContent value="complex" ref={complexScrollRef} className="composer-complex-scroll">
-                  {!personal && <Input type="search" aria-label={it ? 'Cerca un’emozione' : 'Search emotions'}
-                    placeholder={it ? 'Cerca un’emozione' : 'Search emotions'} value={query} onChange={event => setQuery(event.target.value)} />}
-                  <Button type="button" variant="outline" className="personal-toggle" aria-pressed={personal} onClick={() => setPersonal(!personal)}>
-                    {personal ? <ArrowLeft /> : <Plus />} {personal ? t.backToList : t.nameYourOwn}
-                  </Button>
+                <TabsContent value="complex" className="composer-complex-panel">
+                  <div className="complex-toolbar">
+                    {!personal && (
+                      <div className="complex-search">
+                        <Search size={15} aria-hidden />
+                        <Input type="search" aria-label={it ? 'Cerca un’emozione' : 'Search emotions'}
+                          placeholder={it ? 'Cerca un’emozione' : 'Search emotions'} value={query} onChange={event => setQuery(event.target.value)} />
+                      </div>
+                    )}
+                    <Button type="button" variant="outline" className="personal-toggle" aria-pressed={personal}
+                      aria-label={personal ? t.backToList : t.nameYourOwn}
+                      onClick={() => setPersonal(!personal)}>
+                      {personal ? <ArrowLeft /> : <Plus />} {personal ? t.backToList : (it ? 'Crea' : 'New')}
+                    </Button>
+                  </div>
                   {personal ? (
-                    <div className="personal-fields">
-                      <div className="field">
-                        <Label htmlFor="emotion-name">{t.emotionName}</Label>
-                        <Input id="emotion-name" maxLength={40} value={personalName} onChange={(event) => setPersonalName(event.target.value)} />
+                    <div ref={complexScrollRef} className="composer-complex-scroll">
+                      <div className="personal-fields">
+                        <div className="field">
+                          <Label htmlFor="emotion-name">{t.emotionName}</Label>
+                          <Input id="emotion-name" maxLength={40} value={personalName} onChange={(event) => setPersonalName(event.target.value)} />
+                        </div>
+                        <div className="field">
+                          <Label htmlFor="emotion-color">{t.emotionColor}</Label>
+                          <Input id="emotion-color" type="color" value={personalColor} onChange={(event) => setPersonalColor(event.target.value)} />
+                        </div>
+                        <Intensity emotion={personalDisplayEmotion} value={personalValue} onValue={setPersonalValue} language={language} />
+                        <Label className="reuse-emotion"><Switch checked={reuse} onCheckedChange={setReuse} /> {t.saveEmotionFuture}</Label>
+                        <Button type="button" variant="secondary" className="personal-add" disabled={!hasValidPersonal} onClick={addPersonalToComplex}>
+                          <Plus /> {t.addPersonalToBlend}
+                        </Button>
                       </div>
-                      <div className="field">
-                        <Label htmlFor="emotion-color">{t.emotionColor}</Label>
-                        <Input id="emotion-color" type="color" value={personalColor} onChange={(event) => setPersonalColor(event.target.value)} />
-                      </div>
-                      <Intensity emotion={{ ...personalEmotion, name: personalEmotion.name || t.personalFallback }} value={personalValue} onValue={setPersonalValue} language={language} />
-                      <Label className="reuse-emotion"><Switch checked={reuse} onCheckedChange={setReuse} /> {t.saveEmotionFuture}</Label>
-                      <Button type="button" variant="secondary" className="personal-add" disabled={!hasValidPersonal} onClick={addPersonalToComplex}>
-                        <Plus /> {t.addPersonalToBlend}
-                      </Button>
                     </div>
                   ) : (
                     <>
-                      {complexGrades.length > 0 ? (
-                        <div className="complex-selected" role="group" aria-label={t.complexSelectedAria}>
-                          {complexGrades.map((item) => {
-                            const label = emotionLabel(item, language)
-                            const isActive = activeComplex?.id === item.id
-                            return (
-                              <div key={item.id} className="complex-chip" style={emotionStyle(item.color)}
-                                data-active={isActive} data-unrated={item.value === 0}>
-                                <button type="button" className="complex-chip-select" aria-pressed={isActive}
-                                  aria-label={t.rateEmotionAria(label)} onClick={() => {
-                                    setActiveComplexId(item.id)
-                                    requestAnimationFrame(() => complexIntensity.current?.focus())
-                                  }}>
-                                  <EmotionIcon emotion={item} />
-                                  <span>{label}</span>
-                                  <strong>{item.value > 0 ? `${item.value}/10` : '—'}</strong>
-                                </button>
-                                <button type="button" className="complex-chip-remove"
-                                  aria-label={t.removeEmotionAria(label)} onClick={() => removeComplexEmotion(item.id)}>
-                                  <X size={13} aria-hidden />
-                                </button>
-                              </div>
-                            )
-                          })}
+                      <div className="complex-list-wrap">
+                        <div ref={complexScrollRef} className="composer-complex-scroll">
+                          {complexGrades.length === 0 && <p className="complex-hint">{t.complexHint}</p>}
+                          <EmotionChoices options={options} selectedValues={selectedComplexValues}
+                            language={language} onSelect={toggleComplexEmotion} />
                         </div>
-                      ) : (
-                        <p className="complex-hint">{t.complexHint}</p>
+                        <ScrollHint targetRef={complexScrollRef} active={mode === 'complex' && !personal}
+                          watchKey={`${open}-${mode}-${personal}-${complexGrades.length}-${notesOpen}-${query}`} label={scrollDownLabel} />
+                      </div>
+                      {complexGrades.length > 0 && (
+                        <div className="complex-tray">
+                          <div className="complex-selected" role="group" aria-label={t.complexSelectedAria}>
+                            {complexGrades.map((item) => {
+                              const label = emotionLabel(item, language)
+                              const isActive = activeComplex?.id === item.id
+                              return (
+                                <div key={item.id} className="complex-chip" style={emotionStyle(item.color)}
+                                  data-active={isActive} data-unrated={item.value === 0}>
+                                  <button type="button" className="complex-chip-select" aria-pressed={isActive}
+                                    aria-label={t.rateEmotionAria(label)} onClick={() => {
+                                      setActiveComplexId(item.id)
+                                      requestAnimationFrame(() => complexIntensity.current?.focus())
+                                    }}>
+                                    <EmotionIcon emotion={item} />
+                                    <span>{label}</span>
+                                    <strong>{item.value > 0 ? `${item.value}/10` : '—'}</strong>
+                                  </button>
+                                  <button type="button" className="complex-chip-remove"
+                                    aria-label={t.removeEmotionAria(label)} onClick={() => removeComplexEmotion(item.id)}>
+                                    <X size={13} aria-hidden />
+                                  </button>
+                                </div>
+                              )
+                            })}
+                          </div>
+                          {activeComplex && (
+                            <Intensity emotion={activeComplex} value={activeComplex.value} fieldsetRef={complexIntensity}
+                              onValue={handleRateActive} language={language} compact />
+                          )}
+                        </div>
                       )}
-                      {activeComplex && (
-                        <Intensity emotion={activeComplex} value={activeComplex.value} fieldsetRef={complexIntensity}
-                          onValue={(value) => rateComplexEmotion(activeComplex.id, value)} language={language} />
-                      )}
-                      <EmotionChoices options={options} selectedValues={selectedComplexValues}
-                        language={language} onSelect={toggleComplexEmotion} />
                     </>
                   )}
                 </TabsContent>
               </Tabs>
-              <ScrollHint targetRef={complexScrollRef} active={mode === 'complex'}
-                watchKey={`${open}-${mode}-${personal}-${complexGrades.length}-${notesOpen}`} label={scrollDownLabel} />
             </div>
             <CollapsibleContent className="notes-content" data-vaul-no-drag="">
               <Label htmlFor="entry-notes" className="sr-only">{t.notesLabel}</Label>

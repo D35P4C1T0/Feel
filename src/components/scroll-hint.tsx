@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { ChevronDown } from 'lucide-react'
 
-function ScrollHintView({ visible, onClick, label, className = '' }: {
+const ScrollHintView = memo(function ScrollHintView({ visible, onClick, label, className = '' }: {
   visible: boolean
   onClick: () => void
   label: string
@@ -21,7 +21,7 @@ function ScrollHintView({ visible, onClick, label, className = '' }: {
       </button>
     </div>
   )
-}
+})
 
 export function ScrollHint({ targetRef, active = true, watchKey, label, className = '' }: {
   targetRef: RefObject<HTMLElement | null>
@@ -31,32 +31,45 @@ export function ScrollHint({ targetRef, active = true, watchKey, label, classNam
   className?: string
 }) {
   const [hasMore, setHasMore] = useState(false)
+  const frameRef = useRef(0)
 
-  const check = useCallback(() => {
-    const el = targetRef.current
-    if (!el || !active) {
-      setHasMore(false)
-      return
-    }
-    setHasMore(el.scrollHeight - el.scrollTop - el.clientHeight > 12)
+  const scheduleCheck = useCallback(() => {
+    if (frameRef.current) return
+    frameRef.current = window.requestAnimationFrame(() => {
+      frameRef.current = 0
+      const el = targetRef.current
+      if (!el || !active) {
+        setHasMore(false)
+        return
+      }
+      const next = el.scrollHeight - el.scrollTop - el.clientHeight > 12
+      setHasMore((prev) => (prev === next ? prev : next))
+    })
   }, [active, targetRef])
 
   useEffect(() => {
     const el = targetRef.current
     if (!el || !active) return
-    const frame = window.requestAnimationFrame(check)
-    const observer = new ResizeObserver(check)
+    scheduleCheck()
+    const observer = new ResizeObserver(scheduleCheck)
     observer.observe(el)
     if (el.firstElementChild) observer.observe(el.firstElementChild)
-    el.addEventListener('scroll', check, { passive: true })
-    window.addEventListener('resize', check, { passive: true })
+    el.addEventListener('scroll', scheduleCheck, { passive: true })
+    window.addEventListener('resize', scheduleCheck, { passive: true })
     return () => {
-      window.cancelAnimationFrame(frame)
+      if (frameRef.current) {
+        window.cancelAnimationFrame(frameRef.current)
+        frameRef.current = 0
+      }
       observer.disconnect()
-      el.removeEventListener('scroll', check)
-      window.removeEventListener('resize', check)
+      el.removeEventListener('scroll', scheduleCheck)
+      window.removeEventListener('resize', scheduleCheck)
     }
-  }, [active, check, targetRef, watchKey])
+  }, [active, scheduleCheck, targetRef])
+
+  useEffect(() => {
+    if (active) scheduleCheck()
+  }, [active, scheduleCheck, watchKey])
 
   const scrollDown = useCallback(() => {
     const el = targetRef.current
@@ -72,35 +85,59 @@ export function PageScrollHint({ active = true, watchKey, label }: {
   watchKey?: string | number
   label: string
 }) {
+  const [mobile, setMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 720px)').matches)
   const [hasMore, setHasMore] = useState(false)
-
-  const check = useCallback(() => {
-    if (!active) {
-      setHasMore(false)
-      return
-    }
-    const doc = document.documentElement
-    setHasMore(doc.scrollHeight - window.scrollY - window.innerHeight > 32)
-  }, [active])
+  const frameRef = useRef(0)
 
   useEffect(() => {
-    if (!active) return
-    const frame = window.requestAnimationFrame(check)
-    const observer = new ResizeObserver(check)
+    const mq = window.matchMedia('(max-width: 720px)')
+    const onChange = () => setMobile(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  const enabled = active && mobile
+
+  const scheduleCheck = useCallback(() => {
+    if (frameRef.current) return
+    frameRef.current = window.requestAnimationFrame(() => {
+      frameRef.current = 0
+      if (!enabled) {
+        setHasMore(false)
+        return
+      }
+      const doc = document.documentElement
+      const next = doc.scrollHeight - window.scrollY - window.innerHeight > 32
+      setHasMore((prev) => (prev === next ? prev : next))
+    })
+  }, [enabled])
+
+  useEffect(() => {
+    if (!enabled) return
+    scheduleCheck()
+    const observer = new ResizeObserver(scheduleCheck)
     observer.observe(document.body)
-    window.addEventListener('scroll', check, { passive: true })
-    window.addEventListener('resize', check, { passive: true })
+    window.addEventListener('scroll', scheduleCheck, { passive: true })
+    window.addEventListener('resize', scheduleCheck, { passive: true })
     return () => {
-      window.cancelAnimationFrame(frame)
+      if (frameRef.current) {
+        window.cancelAnimationFrame(frameRef.current)
+        frameRef.current = 0
+      }
       observer.disconnect()
-      window.removeEventListener('scroll', check)
-      window.removeEventListener('resize', check)
+      window.removeEventListener('scroll', scheduleCheck)
+      window.removeEventListener('resize', scheduleCheck)
     }
-  }, [active, check, watchKey])
+  }, [enabled, scheduleCheck])
+
+  useEffect(() => {
+    if (enabled) scheduleCheck()
+  }, [enabled, scheduleCheck, watchKey])
 
   const scrollDown = useCallback(() => {
     window.scrollBy({ top: Math.max(180, Math.round(window.innerHeight * 0.55)), behavior: 'smooth' })
   }, [])
 
-  return <ScrollHintView visible={active && hasMore} onClick={scrollDown} label={label} className="page-scroll-hint" />
+  if (!mobile) return null
+  return <ScrollHintView visible={enabled && hasMore} onClick={scrollDown} label={label} className="page-scroll-hint" />
 }
